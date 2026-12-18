@@ -1,0 +1,98 @@
+# Build and test
+
+[Quickjot overview](../README.md) · [Setup](setup.md) · [Third-party software](third-party.md)
+
+Quickjot has two clients and no server of its own. Both write to a device-local SQLite queue and use the [Notion API](https://developers.notion.com/reference/post-page) directly. A working connection is optional for development. Unit tests use fake credentials, temporary databases and simulated Notion responses.
+
+## Project map
+
+| Path | Contents |
+| --- | --- |
+| [desktop/quickjot](../desktop/quickjot) | Shared Python and Qt UI, single-instance IPC, SQLite queue, Notion client, credential storage and worker |
+| [linux](../linux) | Mint installer, fast launcher, desktop shortcuts and XFCE menu handling |
+| [windows](../windows) | Locked downloads, runtime assembly and per-user NSIS installer |
+| [android/app](../android/app) | Native Java UI, Android assistant intent, SQLite queue, Keystore and JobScheduler |
+| [tests](../tests) | Desktop UI, queue and HTTP integration tests |
+| [scripts](../scripts) | Linux packaging, Android signing and release checksums |
+
+### Capture and delivery
+
+Enter commits the trimmed text, UUID and time with UTC offset before dismissing. Android uses a single executor for immediate work and persisted jobs. The desktop worker runs independently of the Qt event loop. Both process the oldest pending entry first. No network request runs inside a local save transaction.
+
+The first delivery records its attempt before sending a create request. Following a lost reply, the worker queries the configured data source by **Capture ID**. A matching row completes delivery. An error or malformed lookup leaves the entry pending. Two spaced, empty reads allow another create unless Notion explicitly reported that the write committed. Delays use exponential backoff with jitter, capped at five minutes, with a separate persisted server retry deadline. Invalid credentials pause delivery until the user intervenes.
+
+The clients store **Captured** as a Notion date and **Captured UTC** as an ISO 8601 text value with three fractional digits. The second value preserves ordering when Notion rounds the date to the minute. Both come from the original device clock.
+
+## Desktop
+
+Use Python 3.10 or newer with PyQt5, the Qt SVG plugin and Python GObject bindings for Secret Service. See [Mint packages](setup.md#linux-mint). Run the following commands from the root of a checkout.
+
+```sh
+PYTHONPATH=desktop /usr/bin/python3 -m unittest discover -s tests -v
+PYTHONPATH=desktop /usr/bin/python3 -m quickjot
+```
+
+The second command starts Quickjot **using the current account’s normal queue and settings**. It activates the existing instance if one is running. Use a separate desktop account or a disposable session to test installation and global shortcuts. The test suite uses Qt’s offscreen backend and does not require a logged-in desktop.
+
+On Mint, install from the checkout or make a self-contained installer payload.
+
+```sh
+/usr/bin/python3 linux/install.py
+./scripts/build-linux.sh
+```
+
+The resulting `.run` verifies the compressed payload before extraction. It uses Mint’s runtime packages. The installer accepts `--no-start` for packaging tests and `--uninstall` for removal.
+
+### Windows x64 installer
+
+Build on Linux with the desktop dependencies, Pillow, NSIS and the Debian common license files. The builder downloads the embedded CPython runtime and Windows wheels listed in [downloads.txt](../windows/downloads.txt). Every archive is checked against its pinned SHA-256, including cached downloads under `.work/windows`.
+
+```sh
+/usr/bin/python3 windows/build.py
+```
+
+The installer bundles the required Qt modules, platform and SVG plugins, and the Python source. It registers Start and Startup shortcuts for the current user. Before distributing an update, install over an existing copy with a pending idea and confirm that both the idea and login shortcut survive. Windows builds have no Authenticode signature.
+
+## Android
+
+Use JDK 17, Android SDK platform 35 and Build Tools 35.0.0. Set `JAVA_HOME` and `ANDROID_HOME`. The checked-in wrapper uses Gradle 8.11.1 with a pinned distribution digest.
+
+```sh
+cd android
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+Debug builds use the application ID `dev.quickjot.debug`. They have their own queue and settings. If both variants are installed, Android’s assistant picker can show two entries. Use the release variant when checking upgrades.
+
+For a signed APK, return to the repository root and run the release script. It runs the tests and lint, builds, aligns and signs the APK, then checks the signature, package name and version.
+
+```sh
+./scripts/build-android.sh
+```
+
+The signing directory defaults to `$XDG_DATA_HOME/quickjot-android/signing` or `~/.local/share/quickjot-android/signing`. Override it with `QUICKJOT_SIGNING_DIR`. It must contain a PKCS#12 file named `quickjot.p12` with alias `quickjot` and a private `password` file. The script reads the password through the signing tool’s file option. Keep both files outside the checkout with access limited to the owner. Back them up privately. Updates need the original signing key.
+
+For an independent fork, create a separate signing identity in a new, empty directory. Use this only for a new signing lineage.
+
+```sh
+umask 077
+export QUICKJOT_SIGNING_DIR="$HOME/.local/share/quickjot-fork/signing"
+mkdir -p "$(dirname "$QUICKJOT_SIGNING_DIR")"
+mkdir "$QUICKJOT_SIGNING_DIR" && (
+  set -e
+  cd "$QUICKJOT_SIGNING_DIR"
+  openssl rand -hex 32 > password
+  keytool -genkeypair -alias quickjot -keystore quickjot.p12 -storetype PKCS12 \
+    -storepass:file password -keyalg RSA -keysize 4096 -validity 10000 -dname 'CN=Quickjot'
+)
+```
+
+## Release checks
+
+1. Update [VERSION](../VERSION), the Android version name and increasing version code in [app/build.gradle](../android/app/build.gradle), release notes and versioned download links.
+2. Run the desktop tests and all three package builds. Execute `./scripts/checksums.sh` to write and verify `dist/SHA256SUMS`.
+3. On each platform, capture with the network disabled, quit or reboot, and verify the pending text. Reconnect and confirm exactly one row per submitted idea, including two identical ideas submitted separately. Compare the exact timestamp and verify the queue empties.
+4. Check keyboard focus, Escape, **Open in Notion**, the Settings screen and the handling of a failed local save. Check both XFCE and Cinnamon, Windows shortcut conflicts and the Android default-assistant picker.
+5. Upload only the three versioned installers and checksum file to a draft for the tagged commit. Download all four assets into a clean directory and run `sha256sum -c SHA256SUMS`. Check the links and visibility before publishing.
+
+For the first release, UI checks used isolated XFCE and Cinnamon sessions, Wine and an Android 15 emulator. The Windows runtime also ran the desktop synchronization tests. A separate Android test build used a local Notion-compatible endpoint to exercise reconnection and a lost HTTP response. The production APK permits only encrypted network traffic. Native Windows behavior and the Galaxy hardware button still need device verification.

@@ -1,0 +1,41 @@
+#!/usr/bin/python3 -IS
+"""XFCE 4.18 fires the stock menu on key-down. Wait for an unchorded Super tap."""
+
+import ctypes as c
+import os
+import time
+
+
+def tapped():
+    x = c.CDLL("libX11.so.6")
+    x.XOpenDisplay.restype = c.c_void_p
+    display = c.c_void_p(x.XOpenDisplay(None))
+    if not display:
+        return True
+    x.XKeysymToKeycode.restype = c.c_ubyte
+    key = x.XKeysymToKeycode(display, 0xFFEB)  # Super_L
+    state = (c.c_ubyte * 32)()
+    deadline = time.monotonic() + 1.5
+    try:
+        while time.monotonic() < deadline:
+            x.XQueryKeymap(display, state)
+            held = state[key // 8] & (1 << (key % 8))
+            state[key // 8] &= ~(1 << (key % 8))
+            if any(state):
+                return False
+            if not held:
+                # A very fast chord may have finished before this helper started.
+                time.sleep(0.018)
+                marker = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), "quickjot.trigger")
+                try:
+                    return time.time() - os.stat(marker).st_mtime > 0.16
+                except FileNotFoundError:
+                    return True
+            time.sleep(0.008)
+        return False
+    finally:
+        x.XCloseDisplay(display)
+
+
+if tapped():
+    os.execlp("xfce4-popup-whiskermenu", "xfce4-popup-whiskermenu")

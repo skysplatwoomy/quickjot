@@ -1,0 +1,4 @@
+bdde598a3bb95022131a5c9ea62e0a96bd6fb28932cc1619fd7ba211531b7517 https://files.pythonhosted.org/packages/56/d5/68eb9f3d19ce65df01b6c7b7a577ad3bbc9ab3a5dd3491a4756e71838ec9/PyQt5-5.15.11-cp38-abi3-win_amd64.whl
+451a0799b013a970cf29d5d44de1bee6b005913762c4fad7e0cf23e149f2a280 https://files.pythonhosted.org/packages/d4/20/95f71444fe3fdfdd9fb69781a5ee643be54ac642933bd721eedb577c54fa/pyqt5_sip-12.20.2-cp313-cp313-win_amd64.whl
+750b78e4dba6bdf1607febedc08738e318ea09e9b10aea9ff0d73073f11f6962 https://files.pythonhosted.org/packages/37/97/5d3b222b924fa2ed4c2488925155cd0b03fd5d09ee1cfcf7c553c11c9f66/PyQt5_Qt5-5.15.2-py3-none-win_amd64.whl
+9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38 https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip

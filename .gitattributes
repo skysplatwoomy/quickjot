@@ -1,0 +1,9 @@
+* text=auto
+*.bat text eol=crlf
+*.sh text eol=lf
+*.py text eol=lf
+*.jar binary
+*.png binary
+android/gradlew text eol=lf
+linux/launch text eol=lf
+linux/menu-tap text eol=lf

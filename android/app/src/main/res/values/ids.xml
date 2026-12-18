@@ -1,0 +1,11 @@
+<resources>
+    <item type="id" name="idea"/>
+    <item type="id" name="save"/>
+    <item type="id" name="warning"/>
+    <item type="id" name="inbox"/>
+    <item type="id" name="settings"/>
+    <item type="id" name="assistant"/>
+    <item type="id" name="token"/>
+    <item type="id" name="database"/>
+    <item type="id" name="connect"/>
+</resources>
