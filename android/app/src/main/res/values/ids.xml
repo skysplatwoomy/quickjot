@@ -1,6 +1,14 @@
 <resources>
     <item type="id" name="idea"/>
     <item type="id" name="save"/>
+    <item type="id" name="screenshot"/>
+    <item type="id" name="search"/>
+    <item type="id" name="filter"/>
+    <item type="id" name="results"/>
+    <item type="id" name="tick"/>
+    <item type="id" name="open_items"/>
+    <item type="id" name="done_items"/>
+    <item type="id" name="open_notion"/>
     <item type="id" name="warning"/>
     <item type="id" name="inbox"/>
     <item type="id" name="settings"/>

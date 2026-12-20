@@ -28,24 +28,30 @@ final class Delivery {
             if (prefs.getBoolean("paused", false)) return -1;
             List<Outbox.Note> notes = store.pending(1);
             if (notes.isEmpty()) {
-                prefs.edit().remove("error").apply();
-                return -1;
+                long retry = syncCheck();
+                if (retry == 0) continue;
+                return retry;
             }
             Outbox.Note note = notes.get(0);
             long now = System.currentTimeMillis();
             long due = Math.max(note.due(), prefs.getLong("rateLimit", 0));
             if (due > now) return due - now;
             store.beginAttempt(note, now);
+            boolean creatingPage = false;
             try {
-                if (note.attempts() == 0) {
-                    api.create(source, note);
-                } else if (!api.exists(source, note)) {
+                String page = note.attempts() == 0 ? null : api.findPage(source, note.id());
+                if (note.attempts() > 0 && page == null) {
                     if (note.committed()) throw new Notion.Problem(Notion.CONFIRM, false, 0, true);
                     // A read replica can lag after an ambiguous POST. Space two
                     // empty reads apart before risking another write.
-                    if (!api.exists(source, note)) api.create(source, note);
+                    page = api.findPage(source, note.id());
                 }
-                store.delivered(note);
+                if (page == null) {
+                    String attachment = note.screenshot() ? api.upload(store, note) : null;
+                    creatingPage = true;
+                    page = api.create(source, note, attachment);
+                }
+                store.delivered(note, page);
                 prefs.edit().remove("error").putString("lastSent", note.id()).apply();
             } catch (IOException | JSONException failure) {
                 Notion.Problem problem = failure instanceof Notion.Problem p
@@ -53,7 +59,8 @@ final class Delivery {
                 long backoff = Math.min(300000, 5000L << Math.min(note.attempts(), 6));
                 long delay = Math.max(backoff, problem.retryMs) + ThreadLocalRandom.current().nextInt(1000);
                 long failedAt = System.currentTimeMillis();
-                store.defer(note, failedAt + delay, problem.committed);
+                // An acknowledged file upload isn't an acknowledged inbox page.
+                store.defer(note, failedAt + delay, creatingPage && problem.committed);
                 SharedPreferences.Editor editor = prefs.edit().putString("error", problem.getMessage())
                         .putBoolean("paused", problem.pause);
                 if (problem.retryMs > 0) editor.putLong("rateLimit", failedAt + problem.retryMs);
@@ -62,5 +69,38 @@ final class Delivery {
             }
         }
         return 500;
+    }
+
+    // Checkboxes use an idempotent assignment. A rejected update must not pause new captures.
+    @android.annotation.SuppressLint("ApplySharedPref")
+    private long syncCheck() {
+        List<Outbox.Check> changes = store.checks();
+        if (changes.isEmpty()) {
+            prefs.edit().remove("error").apply();
+            return -1;
+        }
+        Outbox.Check change = changes.get(0);
+        if (change.due() < 0) {
+            prefs.edit().putString("error", change.error()).apply();
+            return -1;
+        }
+        long delay = Math.max(change.due(), prefs.getLong("rateLimit", 0)) - System.currentTimeMillis();
+        if (delay > 0) return delay;
+        try {
+            api.setDone(source, change.item());
+            store.checked(change);
+            prefs.edit().remove("error").putString("lastSent", change.revision()).apply();
+        } catch (IOException | JSONException e) {
+            Notion.Problem problem = e instanceof Notion.Problem p
+                    ? p : new Notion.Problem(Notion.OFFLINE, false, 0, false);
+            long backoff = Math.min(300000, 5000L << Math.min(change.attempts(), 6));
+            long now = System.currentTimeMillis();
+            store.deferCheck(change, problem.getMessage(), problem.pause ? -1 :
+                    now + Math.max(backoff, problem.retryMs) + ThreadLocalRandom.current().nextInt(1000));
+            SharedPreferences.Editor editor = prefs.edit().putString("error", problem.getMessage());
+            if (problem.retryMs > 0) editor.putLong("rateLimit", now + problem.retryMs);
+            editor.commit();
+        }
+        return 0;
     }
 }

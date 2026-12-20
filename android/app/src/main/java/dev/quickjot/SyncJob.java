@@ -7,19 +7,25 @@ import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
 import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.Handler;
 import android.os.Looper;
 
 import java.io.IOException;
 import java.security.GeneralSecurityException;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /** One uploader for both the fast path and Android's persistent, network-constrained job. */
 public final class SyncJob extends JobService {
     static final int ID = 4011;
-    static final ExecutorService WORK = Executors.newSingleThreadExecutor();
+    static final ScheduledExecutorService WORK = Executors.newSingleThreadScheduledExecutor();
+    // Only touched on WORK. JobScheduler can batch even a ready job for minutes.
+    private static ScheduledFuture<?> retry;
+    private static ConnectivityManager.NetworkCallback reconnect;
     private JobParameters running;
 
     static void retry(Context context) {
@@ -44,11 +50,36 @@ public final class SyncJob extends JobService {
         if (!vault.connected() || vault.prefs.getBoolean("paused", false)) return;
         // Hand responsibility to the OS before the foreground process can go away.
         schedule(app, 0);
-        WORK.execute(() -> {
-            ConnectivityManager manager = app.getSystemService(ConnectivityManager.class);
-            NetworkCapabilities net = manager.getNetworkCapabilities(manager.getActiveNetwork());
-            if (net != null && net.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) flush(app);
-        });
+        WORK.execute(() -> tryNow(app));
+    }
+
+    private static void tryNow(Context app) {
+        ConnectivityManager manager = app.getSystemService(ConnectivityManager.class);
+        NetworkCapabilities net = manager.getNetworkCapabilities(manager.getActiveNetwork());
+        if (net != null && net.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            flush(app);
+        } else if (reconnect == null && new Vault(app).connected()) {
+            reconnect = new ConnectivityManager.NetworkCallback() {
+                @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+                        WORK.execute(() -> { if (reconnect == this) tryNow(app); });
+                }
+            };
+            try {
+                manager.registerDefaultNetworkCallback(reconnect);
+            } catch (RuntimeException unavailable) {
+                reconnect = null; // The persisted job is still scheduled.
+            }
+        }
+    }
+
+    static void cancelFastPath(Context app) {
+        if (retry != null) retry.cancel(false);
+        retry = null;
+        if (reconnect != null) {
+            app.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(reconnect);
+            reconnect = null;
+        }
     }
 
     static void schedule(Context app, long delay) {
@@ -66,6 +97,13 @@ public final class SyncJob extends JobService {
     }
 
     private static long flush(Context app) {
+        cancelFastPath(app);
+        long delay = deliver(app);
+        if (delay >= 0) retry = WORK.schedule(() -> tryNow(app), delay, TimeUnit.MILLISECONDS);
+        return delay;
+    }
+
+    private static long deliver(Context app) {
         Vault vault = new Vault(app);
         if (!vault.connected()) return -1;
         try {

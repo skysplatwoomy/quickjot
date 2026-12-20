@@ -23,11 +23,12 @@ CONFIRM = "Notion saved the idea. Waiting for it to appear."
 
 
 class Problem(Exception):
-    def __init__(self, message, *, pause=False, retry_after=0, committed=False):
+    def __init__(self, message, *, pause=False, retry_after=0, committed=False, status=None):
         super().__init__(message)
         self.pause = pause
         self.retry_after = retry_after
         self.committed = committed
+        self.status = status
 
 
 def database_id(link):
@@ -76,12 +77,12 @@ def api_error(status, payload, retry_after):
             401: "The token was rejected. Check the connection token.",
             403: "Give the connection permission to read and insert content.",
             404: "Share the inbox database with the connection, then try again.",
-        }[status], pause=True)
+        }[status], pause=True, status=status)
     if status in (429, 529) and payload.get("code") != "public_api_request_blocked":
         return Problem("Notion is busy. Quickjot will retry.", retry_after=retry_after)
     if status in (408, 409) or status >= 500:
         return Problem(OFFLINE, retry_after=retry_after)
-    return Problem(f"Notion returned {status}. Check the inbox fields and permissions.", pause=True)
+    return Problem(f"Notion returned {status}. Check the inbox fields and permissions.", pause=True, status=status)
 
 
 def rich_text(body):
@@ -104,16 +105,16 @@ class Notion:
         self.opener = urllib.request.build_opener(NoRedirect)
         self.next_request = 0
 
-    def request(self, path, body=None):
+    def request(self, path, body=None, *, method=None):
         # Keep well below Notion’s per-connection limit during a flush.
         delay = self.next_request - time.monotonic()
         if delay > 0:
             time.sleep(delay)
         self.next_request = time.monotonic() + 0.4
-        req = urllib.request.Request(API + path,
+        req = urllib.request.Request(API + path, method=method,
             data=json.dumps(body, ensure_ascii=False).encode() if body is not None else None,
             headers={"Authorization": "Bearer " + self.token, "Notion-Version": VERSION,
-                     "Content-Type": "application/json", "User-Agent": "Quickjot/1.0"})
+                     "Content-Type": "application/json", "User-Agent": "Quickjot/1.1"})
         try:
             with self.opener.open(req, timeout=15) as response:
                 result = json.load(response)
@@ -158,15 +159,34 @@ class Notion:
             raise Problem("More than one inbox matches. Paste a link to a database with one inbox.", pause=True)
         return matches[0]
 
-    def exists(self, inbox, note):
+    def find_page(self, inbox, identifier):
         response = self.request(f"/data_sources/{inbox.source}/query",
-                                {"filter": {"property": "Capture ID", "rich_text": {"equals": note.id}},
+                                {"filter": {"property": "Capture ID", "rich_text": {"equals": identifier}},
                                  "page_size": 1})
         results = response.get("results")
         if not isinstance(results, list) or (results and (not isinstance(results[0], dict)
                                                          or not results[0].get("id"))):
             raise Problem(OFFLINE)
-        return bool(results)
+        return results[0]["id"] if results else ""
+
+    def set_done(self, inbox, change):
+        # For an idea ticked offline, wait for its own page to become visible first.
+        page = change.page or self.find_page(inbox, change.id)
+        if not page:
+            raise Problem("Waiting for the idea to appear in Notion.")
+        page = str(uuid.UUID(page))
+        try:
+            result = self.request("/pages/" + page, {"properties": {"Done": {"checkbox": bool(change.done)}}},
+                                  method="PATCH")
+        except Problem as error:
+            if error.status == 403:
+                raise Problem("Ticks saved locally. Enable Update content in Notion, then choose Retry now.", pause=True)
+            if error.status == 400:
+                raise Problem("Add a Done checkbox to the Notion inbox, then choose Retry now.", pause=True)
+            raise
+        if (result.get("object") != "page" or result.get("id") != page or
+                result.get("properties", {}).get("Done", {}).get("checkbox") is not bool(change.done)):
+            raise Problem(OFFLINE)
 
     def create(self, inbox, note):
         result = self.request("/pages", {
@@ -180,23 +200,22 @@ class Notion:
         })
         if result.get("object") != "page" or not result.get("id"):
             raise Problem(OFFLINE)
+        return result["id"]
 
 
 def deliver(outbox: Outbox, client: Notion, inbox: Inbox, note: Note):
     """Run on one background worker. Never discard an uncertain write."""
     outbox.begin_attempt(note)
     try:
-        if note.attempts and client.exists(inbox, note):
-            outbox.delivered(note)
-            return
-        if note.error == CONFIRM:
+        page = client.find_page(inbox, note.id) if note.attempts else None
+        if not page and note.error == CONFIRM:
             raise Problem(CONFIRM, committed=True)
-        # An ambiguous POST can briefly be missing from a read replica. The client
-        # spaces requests, so require two separate empty reads before sending again.
-        if note.attempts and client.exists(inbox, note):
-            outbox.delivered(note)
-            return
-        client.create(inbox, note)
+        # A read replica can briefly lag after an ambiguous POST. Require two
+        # spaced empty reads before sending another create request.
+        if not page and note.attempts:
+            page = client.find_page(inbox, note.id)
+        if not page:
+            page = client.create(inbox, note)
     except Problem as e:
         message = CONFIRM if e.committed or note.error == CONFIRM else str(e)
         delay = max(e.retry_after, min(300, 5 * 2 ** min(note.attempts, 6))) + random.random()
@@ -205,4 +224,4 @@ def deliver(outbox: Outbox, client: Notion, inbox: Inbox, note: Note):
         outbox.defer(note, message, time.time() + delay)
         raise
     else:
-        outbox.delivered(note)
+        outbox.delivered(note, page)

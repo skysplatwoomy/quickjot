@@ -3,67 +3,76 @@
 </p>
 <h1 align="center">Quickjot</h1>
 <p align="center"><strong>Catch a thought. Get back to what you were doing.</strong><br>
-A keyboard shortcut on your computer, a long press on your phone, one inbox in Notion.</p>
+One shortcut on your computer, a long press on your phone, one inbox in Notion.</p>
 <p align="center">
   <a href="https://github.com/skysplatwoomy/quickjot/releases/latest"><strong>Download Quickjot</strong></a>
-  &nbsp; · &nbsp; <a href="docs/setup.md">Connect Notion</a>
+  &nbsp; · &nbsp; <a href="docs/setup.md#one-inbox-for-every-device">Connect Notion</a>
   &nbsp; · &nbsp; <a href="#on-a-galaxy-phone">Galaxy setup</a>
   &nbsp; · &nbsp; <a href="docs/development.md">Build &amp; test</a>
 </p>
 
-![Quickjot on Linux Mint, with a thought ready to save and Open in Notion just below the editor](docs/images/desktop.png)
+![Quickjot on Linux Mint, with a thought ready to save and an Inbox button below the editor](docs/images/desktop.png)
 
-Press the shortcut and start typing. **Enter** saves the thought on your device and gives focus back to the previous window. Quickjot sends it to Notion in the background, with the time you captured it. When you have time to review your ideas, choose **Open in Notion**.
+Press the shortcut, type a thought and hit **Enter**. Quickjot saves it on your device and returns you to the previous app. Notion gets the original capture time, even if you were offline for the whole journey home.
 
 ## Install
 
-| Device | Download 1.0.0 | Open Quickjot |
+| Device | Download 1.1.1 | Open Quickjot |
 | --- | --- | --- |
-| Linux Mint · XFCE or Cinnamon | [Mint installer](https://github.com/skysplatwoomy/quickjot/releases/download/v1.0.0/Quickjot-1.0.0-Linux-Mint.run) | <kbd>Super</kbd> + <kbd>Space</kbd> |
-| Windows 10 or 11 · x64 | [Windows setup](https://github.com/skysplatwoomy/quickjot/releases/download/v1.0.0/Quickjot-1.0.0-Windows-x64.exe) | <kbd>Win</kbd> + <kbd>Space</kbd> |
-| Android 8 or newer | [Signed Android APK](https://github.com/skysplatwoomy/quickjot/releases/download/v1.0.0/Quickjot-1.0.0-Android.apk) | Hold the side button or tap the app icon |
+| Linux Mint · XFCE or Cinnamon | [Mint installer](https://github.com/skysplatwoomy/quickjot/releases/download/v1.1.1/Quickjot-1.1.1-Linux-Mint.run) | <kbd>Super</kbd> + <kbd>Space</kbd> |
+| Windows 10 or 11 · x64 | [Windows setup](https://github.com/skysplatwoomy/quickjot/releases/download/v1.1.1/Quickjot-1.1.1-Windows-x64.exe) | <kbd>Win</kbd> + <kbd>Space</kbd> |
+| Android 8 or newer | [Signed APK](https://github.com/skysplatwoomy/quickjot/releases/download/v1.1.1/Quickjot-1.1.1-Android.apk) | Hold the side button or tap the app icon |
 
-On **Mint**, open a terminal in the download folder and run `sh Quickjot-1.0.0-Linux-Mint.run`. On **Windows**, run the installer. Both install for your account and start quietly at sign-in. The [setup guide](docs/setup.md#desktop-shortcuts) explains dependencies, shortcut conflicts and removal.
+On **Mint**, run `sh Quickjot-1.1.1-Linux-Mint.run` from the download folder. On **Windows**, run the installer. Both install for your account and start quietly at sign-in. [Desktop setup and shortcut conflicts](docs/setup.md#desktop-shortcuts)
 
-**You can capture your first idea offline.** Open the sliders button to see pending ideas and [connect your Notion inbox](docs/setup.md#one-inbox-for-every-device). Repeat the connection step on each device.
+**Start offline if you like.** The sliders button shows pending ideas and lets you [connect your Notion inbox](docs/setup.md#one-inbox-for-every-device). Connect each device once. For upgrades, install over your existing copy to keep the queue and settings.
+
+## Review ideas without leaving Quickjot
+
+Click **Inbox** below the editor. It opens on **Open**, newest first, with completed ideas out of the way. Tick an idea to move it to **Done**. Untick it there to bring it back. You can even tick something before it finishes uploading.
+
+![Quickjot showing unchecked ideas, the Open and Done views, search and a screenshot filter under an unfinished draft](docs/images/desktop-inbox.png)
+
+Search the ideas already loaded, filter for screenshots or choose **Load more** to go further back. Open an idea to copy the full text, preview its screenshot or visit its page in Notion. Your draft stays in the editor.
+
+> **Upgrading from 1.0?** Keep your existing inbox. Check that the **Done** property is a checkbox and enable **Update content** for the [Notion connection](docs/setup.md#2-give-quickjot-access) so ticks sync across devices.
 
 ## On a Galaxy phone
 
-<img align="right" src="docs/images/android.png" width="214" alt="Quickjot above the open Android keyboard after a long press of Power">
+<p align="center">
+  <img width="31%" src="docs/images/android.png" alt="Capture card above the phone keyboard with Inbox and Screenshot buttons">
+  &nbsp;
+  <img width="31%" src="docs/images/android-inbox.png" alt="Open ideas with checkboxes and the Done tab">
+  &nbsp;
+  <img width="31%" src="docs/images/android-preview.png" alt="A saved screenshot with its caption, capture time and Mark done action">
+</p>
 
-### Hold for an idea, double-press for the camera
+1. Open Quickjot, tap the sliders and choose **Choose digital assistant**. Under **Default digital assistant app**, select **Quickjot**.
+2. In Samsung Settings, choose **Advanced features → Side button → Long press → Digital assistant**. Leave **Double press** on **Camera**.
+3. Hold the side button while unlocked. Type and tap the return arrow to save text. To keep the screen you were looking at, tap **Screenshot** instead. A caption is optional.
 
-1. Install the APK and open **Quickjot**.
-2. Tap the sliders, then **Choose digital assistant**. Under **Default digital assistant app**, select **Quickjot**.
-3. In Samsung Settings, go to **Advanced features → Side button → Long press → Digital assistant**.
-4. Leave **Double press** set to **Camera**.
+On compatible Android versions, enable **Use screenshot** in assistant settings. When upgrading from the original assistant, select **None** once and reselect **Quickjot**. If you launch from the app icon, Android asks for one-time screen sharing. Only tapping **Screenshot** saves an image.
 
-Hold the button while the phone is unlocked. The editor opens just above the keyboard. Type your thought and tap the return arrow or the keyboard’s Done key.
-
-This changes which app handles Android’s assistant gesture. Quickjot ignores assistant context and requests no microphone, camera or accessibility access. You can keep your current assistant and launch Quickjot from its icon instead.
-
-[Phone setup and troubleshooting →](docs/setup.md#android)
-
-<br clear="right">
+[Assistant access, protected screens and troubleshooting →](docs/setup.md#android)
 
 ## At the keyboard
 
 | Action | Shortcut |
 | --- | --- |
-| Save and return to the previous window | <kbd>Enter</kbd> |
-| Dismiss and discard the draft | <kbd>Esc</kbd> |
-| Open your inbox | <kbd>Ctrl</kbd> + <kbd>O</kbd> |
+| Save and return to the previous window | <kbd>Enter</kbd> in the editor |
+| Browse or close the inbox | <kbd>Ctrl</kbd> + <kbd>I</kbd> |
+| Move from search into the list | <kbd>↓</kbd> |
+| Tick or reopen the selected idea | <kbd>Space</kbd> in the list |
+| Read the selected idea | <kbd>Enter</kbd> in the list |
+| Go back one level, or discard a draft from the editor | <kbd>Esc</kbd> |
+| Open the full database in Notion | <kbd>Ctrl</kbd> + <kbd>O</kbd> |
 | See pending ideas or manage the connection | <kbd>Ctrl</kbd> + <kbd>,</kbd> |
 
-Clicking outside the desktop popup hides it and keeps the draft in memory. Submit to make it durable. If the local save fails, the editor stays open with your text intact.
+## When the connection drops
 
-## What happens after Enter?
+Quickjot commits each capture to SQLite before closing the editor. If the write fails, the text stays on screen. Captures and checkbox changes survive restarts and retry in the background. An uncertain upload is checked by capture ID so a lost response is less likely to create a duplicate.
 
-- **Saved locally.** SQLite commits the text, capture time and a unique ID before the editor closes. You can copy pending ideas from Settings.
-- **Synced in the background.** A network outage or restart leaves the queue intact. After an uncertain reply, Quickjot looks for the ID in Notion before considering another upload. Identical thoughts you submit separately keep distinct IDs.
-- **Ready to review.** Each idea gets a row in Notion. Sort by capture time and check **Done** to clear the inbox. A successful upload removes the local queue entry.
-
-Each device talks directly to Notion. Credentials stay in the desktop keyring, Windows DPAPI or Android Keystore. Pending text lives in a local SQLite database. [Storage, privacy and retry behavior](docs/setup.md#where-ideas-live)
+Each device talks directly to Notion. Pending work stays on that device until it syncs. The inbox loads synced ideas on demand, so your complete history requires a connection. [Storage, privacy and retries](docs/setup.md#where-ideas-live)
 
 ---
 

@@ -10,7 +10,7 @@ Quickjot uses the following projects. The links identify their upstream sources 
 | --- | --- | --- |
 | CPython 3.13.17 | Embedded Windows runtime | [Source](https://github.com/python/cpython/tree/v3.13.17) · [Python license](https://docs.python.org/3/license.html) |
 | PyQt5 5.15.11 | Python bindings for the desktop UI | [Project and source distribution](https://pypi.org/project/PyQt5/5.15.11/) · [GPL v3](https://www.gnu.org/licenses/gpl-3.0.html) |
-| Qt 5.15.2 | Windows GUI, SVG, networking and platform plugins | [Qt source archive](https://download.qt.io/archive/qt/5.15/5.15.2/single/) · [LGPL v3](https://www.gnu.org/licenses/lgpl-3.0.html) |
+| Qt 5.15.2 | Windows GUI, SVG, JPEG, networking and platform plugins | [Qt source archive](https://download.qt.io/archive/qt/5.15/5.15.2/single/) · [LGPL v3](https://www.gnu.org/licenses/lgpl-3.0.html) |
 | PyQt5-sip 12.20.2 | Python extension support | [Release and BSD-2-Clause license](https://pypi.org/project/PyQt5-sip/12.20.2/) |
 | NSIS | Windows installer | [Project and license](https://nsis.sourceforge.io/License) |
 | Pillow | Build-time icon conversion | [Project](https://python-pillow.org/) |

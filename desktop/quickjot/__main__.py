@@ -103,6 +103,7 @@ def run_gui(action, directory):
     class Signals(QObject):
         show = pyqtSignal()
         state = pyqtSignal(str, object, bool, str)
+        result = pyqtSignal(int, object, str)
 
     signals = Signals()
     try:
@@ -159,6 +160,8 @@ def run_gui(action, directory):
 
     server.newConnection.connect(accept)
     signals.state.connect(refresh)
+    signals.result.connect(popup.received)
+    popup.read.connect(lambda request, payload: sync.wake("read", request, payload, signals.result.emit))
     signals.show.connect(lambda: dispatch("show"), Qt.QueuedConnection)
     popup.saved.connect(lambda: sync.wake())
     popup.preferences.connect(settings.present)

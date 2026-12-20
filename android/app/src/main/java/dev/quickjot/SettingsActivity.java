@@ -4,11 +4,13 @@ import android.app.role.RoleManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.service.voice.VoiceInteractionService;
 import android.text.InputType;
 import android.view.View;
 import android.view.WindowManager;
@@ -26,7 +28,7 @@ import java.util.List;
 public final class SettingsActivity extends Ui {
     private Vault vault;
     private EditText token, database;
-    private TextView connect, status, disconnect, helper, retry, assistant;
+    private TextView connect, status, disconnect, helper, retry, assistant, screenHelp;
     private LinearLayout pending, form;
     private boolean busy;
     private final SharedPreferences.OnSharedPreferenceChangeListener change = (prefs, key) -> refresh();
@@ -50,6 +52,8 @@ public final class SettingsActivity extends Ui {
 
         add(column, text("Hold the side button", 18, WHITE), 20);
         add(column, text("Choose Quickjot under Default digital assistant app. On Galaxy, open Settings → Advanced features → Side button → Long press → Digital assistant. Double press can stay on Camera.", 14, MUTED), 9);
+        screenHelp = text("", 14, MUTED);
+        add(column, screenHelp, 9);
         assistant = button("Choose digital assistant", MINT, v -> chooseAssistant());
         assistant.setId(R.id.assistant);
         add(column, assistant, 6);
@@ -82,6 +86,7 @@ public final class SettingsActivity extends Ui {
             disconnect.setEnabled(false);
             SyncJob.WORK.execute(() -> {
                 vault.disconnect();
+                SyncJob.cancelFastPath(getApplicationContext());
                 runOnUiThread(() -> {
                     disconnect.setEnabled(true);
                     refresh();
@@ -117,11 +122,17 @@ public final class SettingsActivity extends Ui {
     @Override protected void onResume() {
         super.onResume();
         vault.prefs.registerOnSharedPreferenceChangeListener(change);
+        boolean selected = false;
         if (Build.VERSION.SDK_INT >= 29) {
             RoleManager roles = getSystemService(RoleManager.class);
-            if (roles != null) assistant.setText(roles.isRoleHeld(RoleManager.ROLE_ASSISTANT)
-                    ? "Quickjot is your assistant ✓" : "Choose digital assistant");
+            selected = roles != null && roles.isRoleHeld(RoleManager.ROLE_ASSISTANT);
         }
+        boolean upgrade = selected && Build.VERSION.SDK_INT >= 31
+                && !VoiceInteractionService.isActiveService(this, new ComponentName(this, QuickjotAssistant.class));
+        screenHelp.setText(Build.VERSION.SDK_INT < 31 ? R.string.assistant_legacy :
+                upgrade ? R.string.assistant_upgrade : R.string.assistant_access);
+        screenHelp.setTextColor(upgrade ? GOLD : MUTED);
+        assistant.setText(selected ? "Digital assistant settings ↗" : "Choose digital assistant");
         refresh();
     }
 
@@ -134,7 +145,7 @@ public final class SettingsActivity extends Ui {
         if (isFinishing() || isDestroyed()) return;
         boolean linked = vault.connected();
         helper.setText(linked ? "Connected. New ideas sync automatically."
-                : "Create an internal connection with read and insert access. Share only the inbox with it. Your ideas stay here until you connect.");
+                : "Share only the inbox with your connection. Allow read and insert for captures, plus update to tick ideas.");
         form.setVisibility(linked ? View.GONE : View.VISIBLE);
         disconnect.setVisibility(linked ? View.VISIBLE : View.GONE);
         String error = vault.prefs.getString("error", "");
@@ -154,13 +165,22 @@ public final class SettingsActivity extends Ui {
             for (Outbox.Note note : notes) {
                 String when = OffsetDateTime.parse(note.captured()).format(DateTimeFormatter.ofPattern("d MMM · HH:mm"));
                 TextView row = text(when + "    " + note.body(), 15, WHITE);
+                if (note.screenshot()) {
+                    row.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_screenshot, 0, 0, 0);
+                    row.setCompoundDrawablePadding(dp(8));
+                }
                 row.setPadding(dp(8), dp(14), dp(8), dp(14));
                 row.setBackground(touch(INK, 9));
                 row.setOnClickListener(v -> getSystemService(ClipboardManager.class)
                         .setPrimaryClip(ClipData.newPlainText("Quickjot idea", note.body())));
                 add(pending, row, 6);
             }
-            if (count > notes.size()) add(pending, text("Showing the first 100 pending ideas.", 13, MUTED), 8);
+            for (Outbox.Check change : store.checks()) {
+                Recent.Item item = change.item();
+                String operation = item.done() ? "Mark done" : "Reopen";
+                add(pending, text(operation + "  ·  " + item.body(), 14, MUTED), 8);
+            }
+            if (notes.size() == 100) add(pending, text("Showing the first 100 pending ideas.", 13, MUTED), 8);
         } catch (android.database.SQLException e) {
             add(pending, text("Couldn’t open the local queue. Check free space.", 14, ERROR), 0);
         }

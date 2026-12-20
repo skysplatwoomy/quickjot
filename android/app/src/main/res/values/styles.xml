@@ -1,4 +1,6 @@
 <resources>
+    <!-- On Android 11 and earlier a voice service would replace the user's speech recognizer. -->
+    <bool name="assistant_session">false</bool>
     <color name="ink">#191e27</color>
     <string name="app_name">Quickjot</string>
     <string name="connect_notion">Connect Notion</string>

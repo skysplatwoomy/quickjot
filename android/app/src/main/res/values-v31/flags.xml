@@ -1,0 +1,3 @@
+<resources>
+    <bool name="assistant_session">true</bool>
+</resources>

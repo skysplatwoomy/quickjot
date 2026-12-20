@@ -1,0 +1,14 @@
+<resources>
+    <string name="queue_failure">Can’t read the device queue. Check free space.</string>
+    <string name="on_device">On this device · Connect Notion to sync</string>
+    <string name="offline">Offline · Showing available ideas</string>
+    <string name="checking_notion">Checking Notion…</string>
+    <string name="pending_count">Pending · %1$d</string>
+    <string name="pending_time">%1$s\u2002·\u2002Pending</string>
+    <string name="preview_unavailable">Couldn’t load the screenshot. Refresh the inbox to try again.</string>
+    <string name="assistant_access">Allow screenshots in digital assistant settings. Android may also require “Use text from screen”. Quickjot ignores that text and only saves an image when you tap Screenshot.</string>
+    <string name="assistant_upgrade">After updating, select None as your assistant, then choose Quickjot again. Enable “Use screenshot” and, if required, “Use text from screen”. Quickjot ignores the screen text.</string>
+    <string name="assistant_legacy">Tap Screenshot and approve Android’s screen-sharing prompt to save one image. Sharing ends immediately.</string>
+    <string name="need_done">Add a Done checkbox in Notion to tick ideas.</string>
+    <string name="change_failure">Couldn’t save the change. Check free space and try again.</string>
+</resources>

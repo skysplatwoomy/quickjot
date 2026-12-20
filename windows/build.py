@@ -22,7 +22,8 @@ MODULES = {"QtCore", "QtGui", "QtWidgets", "QtNetwork"}
 RUNTIME = {"Qt5Core", "Qt5Gui", "Qt5Widgets", "Qt5Network", "Qt5Svg", "msvcp140", "msvcp140_1",
            "msvcp140_2"}
 PLUGINS = {"platforms/qwindows.dll", "iconengines/qsvgicon.dll", "imageformats/qsvg.dll",
-           "imageformats/qico.dll", "bearer/qgenericbearer.dll", "styles/qwindowsvistastyle.dll"}
+           "imageformats/qico.dll", "imageformats/qjpeg.dll", "bearer/qgenericbearer.dll",
+           "styles/qwindowsvistastyle.dll"}
 
 
 def download(url, expected):

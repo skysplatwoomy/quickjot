@@ -13,10 +13,12 @@ from unittest.mock import patch
 
 from quickjot.notion import Inbox, Notion, Problem, database_id, deliver, exact_time, rich_text, CONFIRM
 from quickjot.outbox import Outbox
+from quickjot.recent import Entry, merge
 from quickjot.sync import Sync, connect
 from quickjot.vault import VaultError
 
 
+PAGE = "196fcf7b-f8b4-4cc1-aba8-cc9c4b261070"
 INBOX = Inbox("454fe084-3988-42e9-ac1a-434d11a9e76a", "9cb4d76f-e239-4044-bbce-8cfa6fcf5879")
 SOURCE = {"id": INBOX.source, "parent": {"database_id": INBOX.database}, "properties": {
     "Idea": {"type": "title"}, "Capture ID": {"type": "rich_text"}, "Captured": {"type": "date"},
@@ -51,6 +53,24 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.reply({}, 404)
 
+    def do_PATCH(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers["Authorization"] != "Bearer local-test-value" or self.path != "/pages/" + PAGE:
+            return self.reply({}, 401)
+        if self.server.mode == "read_only":
+            return self.reply({}, 403)
+        done = body["properties"]["Done"]["checkbox"]
+        if not isinstance(done, bool) or body != {"properties": {"Done": {"checkbox": done}}}:
+            return self.reply({}, 400)
+        self.server.patches.append(done)
+        if self.server.mode == "lost_response":
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return
+        if self.server.mode == "slow":
+            self.server.arrived.set()
+            self.server.release.wait(6)
+        self.reply({"object": "page", "id": PAGE, **body})
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server = self.server
@@ -68,7 +88,7 @@ class Handler(BaseHTTPRequestHandler):
             if server.mode == "malformed":
                 return self.reply({"results": [None]})
             key = body["filter"]["rich_text"]["equals"]
-            return self.reply({"results": [{"id": "page"}] if key in server.pages else []})
+            return self.reply({"results": [{"id": PAGE}] if key in server.pages else []})
         if self.path != "/pages":
             return self.reply({}, 404)
         if server.mode == "rate_limit":
@@ -85,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
         if server.mode == "slow":
             server.arrived.set()
             server.release.wait(6)
-        self.reply({"object": "page", "id": "page"})
+        self.reply({"object": "page", "id": PAGE})
 
 
 class SyncTests(unittest.TestCase):
@@ -100,6 +120,7 @@ class SyncTests(unittest.TestCase):
         self.server = server = ThreadingHTTPServer(("127.0.0.1", 0), Handler, bind_and_activate=False)
         server.server_bind()  # Refuse connections until the test explicitly enables the network.
         self.addCleanup(server.server_close)
+        server.patches = []
         server.pages, server.log, server.sources, server.mode = {}, [], [SOURCE], ""
         server.arrived, server.release = threading.Event(), threading.Event()
         url = "http://127.0.0.1:" + str(server.server_address[1])
@@ -133,6 +154,83 @@ class SyncTests(unittest.TestCase):
             if time.monotonic() > deadline:
                 self.fail("Timed out awaiting background sync")
             time.sleep(.025)
+
+    def test_offline_capture_ticked_before_create_survives_restart(self):
+        original = self.store.save("Borrow binoculars")
+        self.store.check(merge([original], [])[0], True)
+        self.assertEqual(self.store.count(), 1)
+        self.start()
+        self.until(lambda: self.store.pending()[0].error)
+        self.stop()
+        restored = Outbox(self.root)
+        self.assertEqual(merge(restored.recent(), [], checks=restored.checks()), [])
+        self.assertEqual(merge(restored.recent(), [], checks=restored.checks(), done=True)[0].body, original.body)
+        self.online()
+        self.start()
+        self.worker.wake("online")
+        self.until(lambda: not self.store.count())
+        self.assertEqual(len(self.server.pages), 1)
+        self.assertEqual(self.server.patches, [True])
+        self.assertEqual(self.server.pages[original.id]["properties"]["Captured"]["date"]["start"], original.captured)
+
+    def test_checkbox_drop_reply_and_restart_assigns_same_value(self):
+        self.online()
+        self.server.mode = "lost_response"
+        self.store.check(Entry("idea", "Night sky", datetime.now().astimezone(), PAGE), True)
+        self.start()
+        self.until(lambda: self.store.checks()[0].attempts)
+        self.stop()
+        self.server.mode = ""
+        self.start()
+        self.worker.wake("online")
+        self.until(lambda: self.store.count() == 0)
+        self.assertEqual(self.server.patches, [True, True])
+        self.assertFalse(self.server.pages)
+
+    def test_tap_while_update_is_in_flight_keeps_latest_choice(self):
+        self.online()
+        entry = Entry("idea", "Night sky", datetime.now().astimezone(), PAGE)
+        self.store.check(entry, True)
+        self.server.mode = "slow"
+        self.start()
+        self.assertTrue(self.server.arrived.wait(3))
+        first = self.store.checks()[0]
+        self.store.check(entry, False)
+        self.store.defer_check(first, "stale response", -1)
+        self.assertFalse(self.store.checks()[0].error)
+        self.server.release.set()
+        self.until(lambda: self.store.count() == 0)
+        self.assertEqual(self.server.patches, [True, False])
+
+    def test_rejected_tick_does_not_prevent_captures_and_retry_resumes(self):
+        self.online()
+        self.server.mode = "read_only"
+        self.store.check(Entry("idea", "Night sky", datetime.now().astimezone(), PAGE), True)
+        self.start()
+        self.until(lambda: self.store.checks()[0].due < 0)
+        self.assertIn("Update content", self.store.checks()[0].error)
+        note = self.store.save("Send me next")
+        self.worker.wake()
+        self.until(lambda: not self.store.pending())
+        self.assertIn(note.id, self.server.pages)
+        self.assertEqual(self.store.count(), 1)
+        self.server.mode = ""
+        self.worker.wake("retry")
+        self.until(lambda: self.store.count() == 0)
+        self.assertEqual(self.server.patches, [True])
+
+    def test_offline_read_does_not_pause_capture_or_reveal_secret(self):
+        worker = Sync(self.store, self.vault, lambda *_: None)
+        worker.reload()
+        answers = []
+        worker.step("read", (11, (None, False), lambda *args: answers.append(args)))
+        self.assertEqual(answers[0][:2], (11, None))
+        self.assertNotIn(self.vault.value, answers[0][2])
+        self.assertFalse(worker.paused)
+        self.online()
+        note = self.store.save("Still working")
+        worker.step("wake", ())
+        self.assertIn(note.id, self.server.pages)
 
     def test_offline_restart_auto_reconnect_preserves_timestamp(self):
         note = self.store.save("Idea → make a pocket herb garden 🌿")

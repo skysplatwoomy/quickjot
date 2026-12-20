@@ -11,7 +11,7 @@ Quickjot has two clients and no server of its own. Both write to a device-local 
 | [desktop/quickjot](../desktop/quickjot) | Shared Python and Qt UI, single-instance IPC, SQLite queue, Notion client, credential storage and worker |
 | [linux](../linux) | Mint installer, fast launcher, desktop shortcuts and XFCE menu handling |
 | [windows](../windows) | Locked downloads, runtime assembly and per-user NSIS installer |
-| [android/app](../android/app) | Native Java UI, Android assistant intent, SQLite queue, Keystore and JobScheduler |
+| [android/app](../android/app) | Native Java UI, assistant service, single-frame capture, SQLite queue, Keystore and JobScheduler |
 | [tests](../tests) | Desktop UI, queue and HTTP integration tests |
 | [scripts](../scripts) | Linux packaging, Android signing and release checksums |
 
@@ -22,6 +22,14 @@ Enter commits the trimmed text, UUID and time with UTC offset before dismissing.
 The first delivery records its attempt before sending a create request. Following a lost reply, the worker queries the configured data source by **Capture ID**. A matching row completes delivery. An error or malformed lookup leaves the entry pending. Two spaced, empty reads allow another create unless Notion explicitly reported that the write committed. Delays use exponential backoff with jitter, capped at five minutes, with a separate persisted server retry deadline. Invalid credentials pause delivery until the user intervenes.
 
 The clients store **Captured** as a Notion date and **Captured UTC** as an ISO 8601 text value with three fractional digits. The second value preserves ordering when Notion rounds the date to the minute. Both come from the original device clock.
+
+### Inbox and screenshots
+
+The desktop and Android clients [query the data source](https://developers.notion.com/reference/query-a-data-source) only when the inbox is opened or refreshed. Both request 30 pages at a time, filter by **Done** on the server and merge in local changes by capture ID. Search and the screenshot filter apply to the loaded set. The screenshot marker is the 📸 page icon. Previews fetch the image block on demand and download its temporary URL without the connection token.
+
+A checkbox edit upserts an absolute boolean and a fresh revision in the SQLite `checks` table. When an offline capture is delivered, its page ID is recorded in the same transaction that removes the capture. A [page update](https://developers.notion.com/reference/patch-page) writes only **Done**. Revision checks prevent a slow response from clearing a newer local edit. A denied update can wait for permission without blocking new captures.
+
+Android uses the assistant’s still image or a single-use MediaProjection. The JPEG and its original time are committed together. The [Notion file upload](https://developers.notion.com/guides/data-apis/uploading-small-files) identifier is persisted before sending bytes, so retries can inspect its status before resending. Page creation attaches the uploaded file as an image block. A lost page response follows the same capture-ID lookup as a text idea.
 
 ## Desktop
 
@@ -51,7 +59,7 @@ Build on Linux with the desktop dependencies, Pillow, NSIS and the Debian common
 /usr/bin/python3 windows/build.py
 ```
 
-The installer bundles the required Qt modules, platform and SVG plugins, and the Python source. It registers Start and Startup shortcuts for the current user. Before distributing an update, install over an existing copy with a pending idea and confirm that both the idea and login shortcut survive. Windows builds have no Authenticode signature.
+The installer bundles the required Qt modules, platform, JPEG and SVG plugins, and the Python source. It registers Start and Startup shortcuts for the current user. Before distributing an update, install over an existing copy with a pending idea and confirm that both the idea and login shortcut survive. Windows builds have no Authenticode signature.
 
 ## Android
 
@@ -92,7 +100,8 @@ mkdir "$QUICKJOT_SIGNING_DIR" && (
 1. Update [VERSION](../VERSION), the Android version name and increasing version code in [app/build.gradle](../android/app/build.gradle), release notes and versioned download links.
 2. Run the desktop tests and all three package builds. Execute `./scripts/checksums.sh` to write and verify `dist/SHA256SUMS`.
 3. On each platform, capture with the network disabled, quit or reboot, and verify the pending text. Reconnect and confirm exactly one row per submitted idea, including two identical ideas submitted separately. Compare the exact timestamp and verify the queue empties.
-4. Check keyboard focus, Escape, **Open in Notion**, the Settings screen and the handling of a failed local save. Check both XFCE and Cinnamon, Windows shortcut conflicts and the Android default-assistant picker.
-5. Upload only the three versioned installers and checksum file to a draft for the tagged commit. Download all four assets into a clean directory and run `sha256sum -c SHA256SUMS`. Check the links and visibility before publishing.
+4. Exercise **Inbox** with a draft, a long unbroken idea, multiple result pages and a screenshot. Confirm the default view is **Open**, tick an idea while offline, restart and reopen it from **Done**. Test a lost update response, denied update permission and **Retry now**.
+5. Check keyboard focus, Escape, continuing a draft, **Open in Notion**, Settings and a failed local save. Cover both XFCE and Cinnamon, Windows shortcut conflicts and the Android default-assistant picker. Capture a screenshot offline. Simulate lost file and page replies, then confirm the server has one file and one page with the original time and caption.
+6. Upload only the three versioned installers and checksum file to a draft for the tagged commit. Download all four assets into a clean directory and run `sha256sum -c SHA256SUMS`. Check the links and visibility before publishing.
 
-For the first release, UI checks used isolated XFCE and Cinnamon sessions, Wine and an Android 15 emulator. The Windows runtime also ran the desktop synchronization tests. A separate Android test build used a local Notion-compatible endpoint to exercise reconnection and a lost HTTP response. The production APK permits only encrypted network traffic. Native Windows behavior and the Galaxy hardware button still need device verification.
+For 1.1.1, UI checks used isolated XFCE and Cinnamon sessions, Wine and an Android 15 emulator. The Windows runtime also ran the desktop synchronization tests. A separate Android test build used a local Notion-compatible endpoint to exercise offline screenshots, reconnection, lost HTTP responses and denied checkbox updates. The production APK permits only encrypted network traffic. Native Windows behavior and the Galaxy hardware button still need device verification.

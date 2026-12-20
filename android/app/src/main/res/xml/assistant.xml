@@ -1,0 +1,5 @@
+<!-- Android 12+ requires this attribute, even for assistants without speech recognition. -->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="dev.quickjot.QuickjotAssistant$Sessions"
+    android:recognitionService=""
+    android:supportsAssist="true"/>

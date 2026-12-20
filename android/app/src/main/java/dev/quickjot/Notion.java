@@ -25,6 +25,7 @@ import java.util.regex.Pattern;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 class Notion {
+    static final String CAMERA = "📸";
     static final String OFFLINE = "Can’t reach Notion. Quickjot will try again automatically.";
     static final String CONFIRM = "Notion saved the idea. Waiting for it to appear.";
     private static final String API = "https://api.notion.com/v1";
@@ -37,6 +38,7 @@ class Notion {
         final boolean pause;
         final long retryMs;
         final boolean committed;
+        int status;
 
         Problem(String message, boolean pause, long retryMs, boolean committed) {
             super(message);
@@ -102,14 +104,39 @@ class Notion {
         return field != null && type.equals(field.optString("type"));
     }
 
-    boolean exists(String source, Outbox.Note note) throws IOException, JSONException {
+    String findPage(String source, String captureId) throws IOException, JSONException {
         JSONObject filter = new JSONObject().put("property", "Capture ID")
-                .put("rich_text", new JSONObject().put("equals", note.id()));
+                .put("rich_text", new JSONObject().put("equals", captureId));
         JSONArray hits = request("/data_sources/" + source + "/query",
                 new JSONObject().put("filter", filter).put("page_size", 1)).getJSONArray("results");
-        if (hits.length() == 0) return false;
-        if (hits.getJSONObject(0).optString("id").isEmpty()) throw new IOException(OFFLINE);
-        return true;
+        if (hits.length() == 0) return null;
+        String id = hits.getJSONObject(0).optString("id");
+        if (id.isEmpty()) throw new IOException(OFFLINE);
+        return id;
+    }
+
+    void setDone(String source, Recent.Item item) throws IOException, JSONException {
+        String id = item.local() ? findPage(source, item.id()) : item.page();
+        if (id == null) throw new Problem("Waiting for the idea to appear in Notion.", false, 0, false);
+        if (!ID.matcher(id).matches() || id.contains("/")) throw new IOException(OFFLINE);
+        JSONObject properties = new JSONObject().put("Done", new JSONObject().put("checkbox", item.done()));
+        JSONObject result;
+        try {
+            result = patch("/pages/" + id, new JSONObject().put("properties", properties));
+        } catch (Problem e) {
+            if (e.status == 403)
+                throw new Problem("Ticks saved locally. Enable Update content in Notion, then choose Retry now.");
+            if (e.status == 400)
+                throw new Problem("Add a Done checkbox to the Notion inbox, then choose Retry now.");
+            throw e;
+        }
+        if (!"page".equals(result.optString("object")) || !id.equals(result.optString("id"))
+                || result.getJSONObject("properties").getJSONObject("Done").getBoolean("checkbox") != item.done())
+            throw new IOException(OFFLINE);
+    }
+
+    JSONObject patch(String path, JSONObject body) throws IOException, JSONException {
+        return exchange("PATCH", path, "application/json", body.toString().getBytes(UTF_8));
     }
 
     static JSONArray richText(String text) throws JSONException {
@@ -124,7 +151,7 @@ class Notion {
         return values;
     }
 
-    void create(String source, Outbox.Note note) throws IOException, JSONException {
+    String create(String source, Outbox.Note note, String attachment) throws IOException, JSONException {
         // Notion rounds date properties to the minute. Preserve milliseconds for sorting.
         String exact = UTC.format(OffsetDateTime.parse(note.captured()).toInstant());
         JSONObject properties = new JSONObject()
@@ -132,14 +159,78 @@ class Notion {
                 .put("Captured", new JSONObject().put("date", new JSONObject().put("start", note.captured())))
                 .put("Captured UTC", new JSONObject().put("rich_text", richText(exact)))
                 .put("Capture ID", new JSONObject().put("rich_text", richText(note.id())));
-        JSONObject page = request("/pages", new JSONObject().put("parent",
+        JSONObject payload = new JSONObject().put("parent",
                 new JSONObject().put("type", "data_source_id").put("data_source_id", source))
-                .put("properties", properties));
+                .put("properties", properties);
+        if (note.screenshot()) {
+            if (attachment == null) throw new IOException("Missing upload");
+            JSONObject image = new JSONObject().put("type", "file_upload")
+                    .put("file_upload", new JSONObject().put("id", attachment));
+            payload.put("icon", new JSONObject().put("type", "emoji").put("emoji", CAMERA))
+                    .put("children", new JSONArray().put(new JSONObject()
+                            .put("object", "block").put("type", "image").put("image", image)));
+        }
+        JSONObject page = request("/pages", payload);
         if (!"page".equals(page.optString("object")) || page.optString("id").isEmpty())
             throw new IOException(OFFLINE);
+        return page.getString("id");
+    }
+
+    String upload(Outbox store, Outbox.Note note) throws IOException, JSONException {
+        String id = note.uploadId();
+        if (id != null) {
+            // A response may have been lost after the bytes reached Notion.
+            try {
+                JSONObject remote = request("/file_uploads/" + id, null);
+                checkUpload(remote, id);
+                switch (remote.getString("status")) {
+                    case "uploaded": return id;
+                    case "pending": break;
+                    case "expired": case "failed": id = null; break;
+                    default: throw new IOException("Unknown upload status");
+                }
+            } catch (Problem e) {
+                if (e.status != 404) throw e;
+                id = null;
+            }
+        }
+        byte[] image = store.screenshot(note.id());
+        if (image == null || image.length == 0) throw new Problem("Can’t read the saved screenshot.");
+        if (id == null) {
+            JSONObject slot = request("/file_uploads", new JSONObject().put("mode", "single_part")
+                    .put("filename", "Quickjot.jpg").put("content_type", "image/jpeg"));
+            id = slot.getString("id");
+            if (!ID.matcher(id).matches() || id.contains("/")) throw new IOException("Invalid upload ID");
+            checkUpload(slot, id);
+            store.rememberUpload(note.id(), id);
+        }
+        JSONObject sent = sendImage(id, image);
+        checkUpload(sent, id);
+        if (!"uploaded".equals(sent.getString("status"))) throw new IOException("Upload incomplete");
+        return id;
+    }
+
+    private static void checkUpload(JSONObject data, String id) throws IOException {
+        if (!"file_upload".equals(data.optString("object")) || !id.equals(data.optString("id")))
+            throw new IOException("Invalid upload response");
+    }
+
+    JSONObject sendImage(String id, byte[] image) throws IOException, JSONException {
+        String boundary = "quickjot-" + UUID.randomUUID();
+        String head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; "
+                + "filename=\"Quickjot.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n";
+        String end = "\r\n--" + boundary + "--\r\n";
+        return exchange("POST", "/file_uploads/" + id + "/send", "multipart/form-data; boundary=" + boundary,
+                head.getBytes(UTF_8), image, end.getBytes(UTF_8));
     }
 
     JSONObject request(String path, JSONObject body) throws IOException, JSONException {
+        if (body == null) return exchange("GET", path, "application/json");
+        return exchange("POST", path, "application/json", body.toString().getBytes(UTF_8));
+    }
+
+    private JSONObject exchange(String method, String path, String contentType, byte[]... parts)
+            throws IOException, JSONException {
         long wait = nextRequest - android.os.SystemClock.elapsedRealtime();
         if (wait > 0) android.os.SystemClock.sleep(wait);
         nextRequest = android.os.SystemClock.elapsedRealtime() + 400;
@@ -150,15 +241,16 @@ class Notion {
             conn.setReadTimeout(15000);
             conn.setRequestProperty("Authorization", "Bearer " + token);
             conn.setRequestProperty("Notion-Version", "2026-03-11");
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("User-Agent", "Quickjot/1.0");
-            if (body != null) {
-                byte[] json = body.toString().getBytes(UTF_8);
-                conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", contentType);
+            conn.setRequestProperty("User-Agent", "Quickjot/1.1");
+            if (parts.length != 0) {
+                int size = 0;
+                for (byte[] part : parts) size += part.length;
+                conn.setRequestMethod(method);
                 conn.setDoOutput(true);
-                conn.setFixedLengthStreamingMode(json.length);
+                conn.setFixedLengthStreamingMode(size);
                 try (OutputStream out = conn.getOutputStream()) {
-                    out.write(json);
+                    for (byte[] part : parts) out.write(part);
                 }
             }
             int status = conn.getResponseCode();
@@ -169,7 +261,9 @@ class Notion {
             } catch (JSONException | IOException ignored) {
                 error = new JSONObject();
             }
-            throw apiError(status, error, conn.getHeaderFieldInt("Retry-After", 0));
+            Problem problem = apiError(status, error, conn.getHeaderFieldInt("Retry-After", 0));
+            problem.status = status;
+            throw problem;
         } finally {
             conn.disconnect();
         }
