@@ -15,15 +15,17 @@ One shortcut on your computer, a long press on your phone, one inbox in Notion.<
 
 Press the shortcut, type a thought and hit **Enter**. Quickjot saves it on your device and returns you to the previous app. Notion gets the original capture time, even if you were offline for the whole journey home.
 
+On desktop, copy a screenshot to the clipboard and press **Ctrl+V** in the editor. Check the preview, add an optional caption and press **Enter**. Pasting another image replaces the first. **Remove screenshot** keeps your text.
+
 ## Install
 
-| Device | Download 1.1.1 | Open Quickjot |
+| Device | Download | Open Quickjot |
 | --- | --- | --- |
-| Linux Mint · XFCE or Cinnamon | [Mint installer](https://github.com/skysplatwoomy/quickjot/releases/download/v1.1.1/Quickjot-1.1.1-Linux-Mint.run) | <kbd>Super</kbd> + <kbd>Space</kbd> |
-| Windows 10 or 11 · x64 | [Windows setup](https://github.com/skysplatwoomy/quickjot/releases/download/v1.1.1/Quickjot-1.1.1-Windows-x64.exe) | <kbd>Win</kbd> + <kbd>Space</kbd> |
+| Linux Mint · XFCE or Cinnamon | [Mint installer](https://github.com/skysplatwoomy/quickjot/releases/download/v1.2.0/Quickjot-1.2.0-Linux-Mint.run) | <kbd>Super</kbd> + <kbd>Space</kbd> |
+| Windows 10 or 11 · x64 | [Windows setup](https://github.com/skysplatwoomy/quickjot/releases/download/v1.2.0/Quickjot-1.2.0-Windows-x64.exe) | <kbd>Win</kbd> + <kbd>Space</kbd> |
 | Android 8 or newer | [Signed APK](https://github.com/skysplatwoomy/quickjot/releases/download/v1.1.1/Quickjot-1.1.1-Android.apk) | Hold the side button or tap the app icon |
 
-On **Mint**, run `sh Quickjot-1.1.1-Linux-Mint.run` from the download folder. On **Windows**, run the installer. Both install for your account and start quietly at sign-in. [Desktop setup and shortcut conflicts](docs/setup.md#desktop-shortcuts)
+On **Mint**, run `sh Quickjot-1.2.0-Linux-Mint.run` from the download folder. On **Windows**, run the installer. Both install for your account and start quietly at sign-in. [Desktop setup and shortcut conflicts](docs/setup.md#desktop-shortcuts)
 
 **Start offline if you like.** The sliders button shows pending ideas and lets you [connect your Notion inbox](docs/setup.md#one-inbox-for-every-device). Connect each device once. For upgrades, install over your existing copy to keep the queue and settings.
 

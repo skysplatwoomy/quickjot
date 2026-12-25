@@ -17,6 +17,7 @@ class Note:
     attempts: int = 0
     due: float = 0
     error: str = ""
+    screenshot: bool = False
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,16 @@ class Outbox:
                 );
             """)
 
+            columns = {row[1] for row in db.execute("PRAGMA table_info(notes)")}
+            if "image" not in columns:
+                db.execute("ALTER TABLE notes ADD COLUMN image BLOB")
+            if "upload" not in columns:
+                db.execute("ALTER TABLE notes ADD COLUMN upload TEXT")
+
+    def attachment(self, identifier):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT image, upload FROM notes WHERE id=?", (identifier,)).fetchone()
+
     def connect(self):
         db = sqlite3.connect(self.path, timeout=0.4)
         db.execute("PRAGMA synchronous = FULL")
@@ -64,26 +75,28 @@ class Outbox:
         with closing(self.connect()) as db, db:
             db.execute(query, args)
 
-    def save(self, body: str) -> Note:
-        body = body.strip()
+    def save(self, body: str, image=None) -> Note:
+        body = body.strip() or ("Screenshot" if image else "")
         if not body:
             raise ValueError("Type an idea first.")
         if len(body) > 20000:
             raise ValueError("Split this into ideas of up to 20,000 characters.")
-        note = Note(str(uuid.uuid4()), body, datetime.now().astimezone().isoformat(timespec="milliseconds"))
-        self.write("INSERT INTO notes (id, body, captured) VALUES (?, ?, ?)", note.id, note.body, note.captured)
+        note = Note(str(uuid.uuid4()), body, datetime.now().astimezone().isoformat(timespec="milliseconds"),
+                    screenshot=bool(image))
+        self.write("INSERT INTO notes (id, body, captured, image) VALUES (?, ?, ?, ?)",
+                   note.id, note.body, note.captured, image)
         return note
 
     def pending(self, limit=50):
         with closing(self.connect()) as db:
             return [Note(*row) for row in db.execute(
-                "SELECT id, body, captured, attempts, due, error FROM notes ORDER BY rowid LIMIT ?", (limit,)
+                "SELECT id, body, captured, attempts, due, error, image IS NOT NULL FROM notes ORDER BY rowid LIMIT ?", (limit,)
             )]
 
     def recent(self, limit=200):
         with closing(self.connect()) as db:
             return [Note(*row) for row in db.execute(
-                "SELECT id, body, captured FROM notes ORDER BY rowid DESC LIMIT ?", (limit,)
+                "SELECT id, body, captured, attempts, due, error, image IS NOT NULL FROM notes ORDER BY rowid DESC LIMIT ?", (limit,)
             )]
 
     def count(self):

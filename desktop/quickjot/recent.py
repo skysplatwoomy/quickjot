@@ -102,7 +102,7 @@ def merge(local, remote, query="", screenshots=False, checks=(), done=False):
     # The queue and Notion can briefly contain the same capture during a retry.
     items = {entry.id: entry for entry in remote}
     for note in local:
-        items.setdefault(note.id, Entry(note.id, note.body, _time(note.captured)))
+        items.setdefault(note.id, Entry(note.id, note.body, _time(note.captured), screenshot=bool(note.screenshot)))
     for change in checks:
         items[change.id] = Entry(change.id, change.body, _time(change.captured), change.page,
                                  bool(change.screenshot), bool(change.done), True)

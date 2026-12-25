@@ -138,9 +138,10 @@ class Popup(QWidget):
         mark.setPixmap(icon("mark").pixmap(29, 29))
         top.addWidget(mark)
         self.field = QLineEdit()
+        self.field.installEventFilter(self)
         self.field.setObjectName("idea")
         self.field.setAccessibleName("Idea")
-        self.field.setPlaceholderText("What’s on your mind?")
+        self.field.setPlaceholderText("Type an idea or paste a screenshot")
         self.field.setMaxLength(2_147_483_647)
         self.field.setMinimumHeight(39)
         self.field.returnPressed.connect(self.submit)
@@ -151,6 +152,17 @@ class Popup(QWidget):
         self.send.setIconSize(QSize(21, 21))
         top.addWidget(self.send)
         content.addLayout(top)
+        self.image = None
+        self.attachment = QWidget()
+        row = QHBoxLayout(self.attachment)
+        row.setContentsMargins(8, 0, 4, 4)
+        self.thumbnail = QLabel()
+        row.addWidget(self.thumbnail)
+        row.addStretch()
+        self.remove = button("Remove screenshot", self.remove_image, "flat")
+        row.addWidget(self.remove)
+        self.attachment.hide()
+        content.addWidget(self.attachment)
         self.warning = label("", "warning", True)
         self.warning.setContentsMargins(8, 0, 8, 5)
         self.warning.hide()
@@ -210,6 +222,42 @@ class Popup(QWidget):
             elif self.was_active and self.isVisible():
                 self.hide()  # Outside clicks keep the draft for next time.
 
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.KeyPress and event.matches(QKeySequence.Paste):
+            clipboard = QApplication.clipboard()
+            mime = clipboard.mimeData()
+            if mime and mime.hasImage():
+                self.attach(clipboard.image())
+                return True
+        return super().eventFilter(obj, event)
+
+    def attach(self, image):
+        if image.isNull():
+            self.show_error("Couldn’t read the clipboard image.")
+            return
+        if max(image.width(), image.height()) > 3072:
+            image = image.scaled(3072, 3072, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        for quality in (94, 86, 80, 76):
+            buf = QBuffer()
+            buf.open(QIODevice.WriteOnly)
+            if image.save(buf, "JPEG", quality) and buf.size() <= recent.IMAGE_LIMIT:
+                self.image = bytes(buf.data())
+                preview = image.scaled(310, 100, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                self.thumbnail.setPixmap(QPixmap.fromImage(preview))
+                self.attachment.show()
+                self.clear_error()
+                self.fit()
+                return
+            image = image.scaled(image.size() * 0.8, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.show_error("Couldn’t attach this image. Try a smaller screenshot.")
+
+    def remove_image(self):
+        self.image = None
+        self.thumbnail.clear()
+        self.attachment.hide()
+        self.fit()
+        self.field.setFocus()
+
     def cancel(self):
         if self.open.isChecked():
             if self.history.detail_open():
@@ -218,6 +266,7 @@ class Popup(QWidget):
                 self.open.click()
             return
         self.field.clear()
+        self.remove_image()
         self.clear_error()
         self.hide()
 
@@ -234,11 +283,11 @@ class Popup(QWidget):
 
     def submit(self):
         body = self.field.text()
-        if not body.strip():
+        if not body.strip() and not self.image:
             self.field.setFocus()
             return
         try:
-            self.store.save(body)
+            self.store.save(body, self.image)
         except ValueError as error:
             self.show_error(str(error))
             return
@@ -247,6 +296,7 @@ class Popup(QWidget):
             return
         self.hide()
         self.field.clear()
+        self.remove_image()
         self.warning.hide()
         self.saved.emit()
 
@@ -651,7 +701,14 @@ class InboxPanel(QStackedWidget):
             self.photo.setText("Loading screenshot…")
             self.serial += 1
             self.previewing = self.serial
-            self.popup.read.emit(self.previewing, item)
+            if item.page:
+                self.popup.read.emit(self.previewing, item)
+            else:
+                try:
+                    local = self.popup.store.attachment(item.id)
+                except (OSError, sqlite3.Error):
+                    local = None
+                self.show_image(local[0] if local else None, "Refresh the inbox to reload this screenshot.")
 
     def show_image(self, data, error):
         if data:

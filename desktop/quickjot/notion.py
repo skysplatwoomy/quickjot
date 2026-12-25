@@ -105,16 +105,16 @@ class Notion:
         self.opener = urllib.request.build_opener(NoRedirect)
         self.next_request = 0
 
-    def request(self, path, body=None, *, method=None):
+    def request(self, path, body=None, *, method=None, content_type="application/json"):
         # Keep well below Notion’s per-connection limit during a flush.
         delay = self.next_request - time.monotonic()
         if delay > 0:
             time.sleep(delay)
         self.next_request = time.monotonic() + 0.4
         req = urllib.request.Request(API + path, method=method,
-            data=json.dumps(body, ensure_ascii=False).encode() if body is not None else None,
+            data=body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode() if body is not None else None,
             headers={"Authorization": "Bearer " + self.token, "Notion-Version": VERSION,
-                     "Content-Type": "application/json", "User-Agent": "Quickjot/1.1"})
+                     "Content-Type": content_type, "User-Agent": "Quickjot/1.1"})
         try:
             with self.opener.open(req, timeout=15) as response:
                 result = json.load(response)
@@ -188,8 +188,45 @@ class Notion:
                 result.get("properties", {}).get("Done", {}).get("checkbox") is not bool(change.done)):
             raise Problem(OFFLINE)
 
-    def create(self, inbox, note):
-        result = self.request("/pages", {
+    def upload(self, outbox, note):
+        image, identifier = outbox.attachment(note.id)
+        if identifier:
+            try:
+                slot = self.request("/file_uploads/" + identifier)
+            except Problem as error:
+                if error.status != 404:
+                    raise
+                identifier = None
+            else:
+                if slot.get("id") != identifier:
+                    raise Problem(OFFLINE)
+                status = slot.get("status")
+                if status == "uploaded":
+                    return identifier
+                if status in ("expired", "failed"):
+                    identifier = None
+                elif status != "pending":
+                    raise Problem(OFFLINE)
+        if not identifier:
+            slot = self.request("/file_uploads", {"mode": "single_part", "filename": "Quickjot.jpg",
+                                                  "content_type": "image/jpeg"})
+            try:
+                identifier = str(uuid.UUID(str(slot.get("id"))))
+            except ValueError:
+                raise Problem(OFFLINE) from None
+            outbox.write("UPDATE notes SET upload=? WHERE id=?", identifier, note.id)
+        boundary = uuid.uuid4().hex
+        header = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="Quickjot.jpg"\r\n'
+                  'Content-Type: image/jpeg\r\n\r\n')
+        data = header.encode() + image + f"\r\n--{boundary}--\r\n".encode()
+        sent = self.request(f"/file_uploads/{identifier}/send", data,
+                            content_type="multipart/form-data; boundary=" + boundary)
+        if sent.get("id") != identifier or sent.get("status") != "uploaded":
+            raise Problem(OFFLINE)
+        return identifier
+
+    def create(self, inbox, note, attachment=None):
+        body = {
             "parent": {"type": "data_source_id", "data_source_id": inbox.source},
             "properties": {
                 "Idea": {"title": rich_text(note.body)},
@@ -197,7 +234,12 @@ class Notion:
                 "Captured UTC": {"rich_text": rich_text(exact_time(note.captured))},
                 "Capture ID": {"rich_text": rich_text(note.id)},
             },
-        })
+        }
+        if attachment:
+            body["icon"] = {"type": "emoji", "emoji": "📸"}
+            body["children"] = [{"object": "block", "type": "image",
+                                 "image": {"type": "file_upload", "file_upload": {"id": attachment}}}]
+        result = self.request("/pages", body)
         if result.get("object") != "page" or not result.get("id"):
             raise Problem(OFFLINE)
         return result["id"]
@@ -215,7 +257,17 @@ def deliver(outbox: Outbox, client: Notion, inbox: Inbox, note: Note):
         if not page and note.attempts:
             page = client.find_page(inbox, note.id)
         if not page:
-            page = client.create(inbox, note)
+            if note.screenshot:
+                try:
+                    attachment = client.upload(outbox, note)
+                except Problem as error:
+                    # A committed file upload is not a committed page.
+                    if error.committed:
+                        raise Problem(OFFLINE) from None
+                    raise
+                page = client.create(inbox, note, attachment)
+            else:
+                page = client.create(inbox, note)
     except Problem as e:
         message = CONFIRM if e.committed or note.error == CONFIRM else str(e)
         delay = max(e.retry_after, min(300, 5 * 2 ** min(note.attempts, 6))) + random.random()

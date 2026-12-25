@@ -35,6 +35,37 @@ class PopupTests(unittest.TestCase):
         self.popup.present()
         QApplication.processEvents()
 
+    def test_paste_screenshot(self):
+        image = QImage(4000, 800, QImage.Format_RGB32)
+        image.fill(Qt.blue)
+        QApplication.clipboard().setImage(image)
+        QTest.keyClick(self.popup.field, Qt.Key_V, Qt.ControlModifier)
+        self.assertTrue(self.popup.attachment.isVisible())
+        self.assertFalse(self.store.count())
+        self.popup.remove.click()
+        self.assertIsNone(self.popup.image)
+        QTest.keyClick(self.popup.field, Qt.Key_V, Qt.ControlModifier)
+        QTest.keyClick(self.popup.field, Qt.Key_Return)
+        self.assertIsNone(self.popup.image)
+        note, = self.store.recent()
+        self.assertTrue(note.screenshot)
+        self.assertEqual(note.body, "Screenshot")
+        data, upload = self.store.attachment(note.id)
+        self.assertEqual(QImage.fromData(data).width(), 3072)
+        self.assertIsNone(upload)
+
+    def test_text_paste_and_cancel_image(self):
+        QApplication.clipboard().setText("Caption")
+        QTest.keyClick(self.popup.field, Qt.Key_V, Qt.ControlModifier)
+        image = QImage(100, 100, QImage.Format_RGB32)
+        image.fill(Qt.red)
+        QApplication.clipboard().setImage(image)
+        QTest.keyClick(self.popup.field, Qt.Key_V, Qt.ControlModifier)
+        self.assertEqual(self.popup.field.text(), "Caption")
+        self.popup.cancel()
+        self.assertIsNone(self.popup.image)
+        self.assertFalse(self.store.count())
+
     def test_capture_and_empty(self):
         self.assertTrue(self.popup.field.hasFocus())
         QTest.keyClick(self.popup.field, Qt.Key_Return)

@@ -109,6 +109,27 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class SyncTests(unittest.TestCase):
+    def test_resume_screenshot_after_lost_upload_reply(self):
+        note = self.store.save("Caption", b"image-data")
+        client = Notion("test")
+        slot = {"id": INBOX.source, "status": "uploaded"}
+        with patch.object(client, "request", side_effect=[
+            {"id": INBOX.source}, Problem("Lost reply"), {"results": []}, {"results": []},
+            slot, {"object": "page", "id": PAGE}
+        ]) as request:
+            with self.assertRaises(Problem):
+                deliver(self.store, client, INBOX, note)
+            reopened = Outbox(self.root)
+            self.assertEqual(reopened.attachment(note.id), (b"image-data", INBOX.source))
+            self.assertIn(b"image-data", request.call_args.args[1])
+            deliver(reopened, client, INBOX, reopened.pending()[0])
+            self.assertEqual(request.call_args_list[-2].args, ("/file_uploads/" + INBOX.source,))
+            page = request.call_args.args[1]
+            self.assertEqual(page["icon"]["emoji"], "📸")
+            self.assertEqual(page["children"][0]["image"]["file_upload"]["id"], INBOX.source)
+            self.assertIsNone(reopened.attachment(note.id))
+
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
