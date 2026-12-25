@@ -23,7 +23,7 @@ On desktop, copy a screenshot to the clipboard and press **Ctrl+V** in the edito
 | --- | --- | --- |
 | Linux Mint · XFCE or Cinnamon | [Mint installer](https://github.com/skysplatwoomy/quickjot/releases/download/v1.2.0/Quickjot-1.2.0-Linux-Mint.run) | <kbd>Super</kbd> + <kbd>Space</kbd> |
 | Windows 10 or 11 · x64 | [Windows setup](https://github.com/skysplatwoomy/quickjot/releases/download/v1.2.0/Quickjot-1.2.0-Windows-x64.exe) | <kbd>Win</kbd> + <kbd>Space</kbd> |
-| Android 8 or newer | [Signed APK](https://github.com/skysplatwoomy/quickjot/releases/download/v1.1.1/Quickjot-1.1.1-Android.apk) | Hold the side button or tap the app icon |
+| Android 8 or newer | [Signed APK](https://github.com/skysplatwoomy/quickjot/releases/download/v1.2.0/Quickjot-1.2.0-Android.apk) | Hold the side button or tap the app icon |
 
 On **Mint**, run `sh Quickjot-1.2.0-Linux-Mint.run` from the download folder. On **Windows**, run the installer. Both install for your account and start quietly at sign-in. [Desktop setup and shortcut conflicts](docs/setup.md#desktop-shortcuts)
 
@@ -78,4 +78,4 @@ Each device talks directly to Notion. Pending work stays on that device until it
 
 ---
 
-[Release notes](https://github.com/skysplatwoomy/quickjot/releases) · [Verify a download](docs/setup.md#verify-a-download) · [Build from source](docs/development.md) · [Third-party software](docs/third-party.md)
+[Release notes](https://github.com/skysplatwoomy/quickjot/releases) · [Verify a download](docs/setup.md#verify-a-download) · [Build from source](docs/development.md) · [Third-party software](docs/third-party.md) · [MIT license](LICENSE)
