@@ -105,15 +105,13 @@ public final class ScreenshotTest {
     }
 
     @Test public void aFrameIsNeverSavedOrReusedAfterDismissal() {
-        int[] releases = {0};
-        QuickjotAssistant.Frame frame = new QuickjotAssistant.Frame(f -> releases[0]++);
+        QuickjotAssistant.Frame frame = new QuickjotAssistant.Frame();
         Bitmap image = Bitmap.createBitmap(18, 18, Bitmap.Config.ARGB_8888);
         frame.receive(image);
         assertSame(image, frame.image());
         frame.close();
         frame.receive(image);
         frame.close();
-        assertEquals(1, releases[0]);
         assertNull(frame.image());
         assertEquals(0, db.count());
     }

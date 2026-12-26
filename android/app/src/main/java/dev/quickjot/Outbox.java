@@ -82,6 +82,12 @@ final class Outbox extends SQLiteOpenHelper {
         getWritableDatabase().insertOrThrow("notes", null, values);
     }
 
+    void warm() {
+        UUID.randomUUID();
+        OffsetDateTime.now().format(TIME);
+        count();
+    }
+
     int count() {
         try (Cursor cursor = getReadableDatabase().rawQuery(
                 "SELECT COUNT(*) FROM (SELECT id FROM notes UNION SELECT id FROM checks)", null)) {
