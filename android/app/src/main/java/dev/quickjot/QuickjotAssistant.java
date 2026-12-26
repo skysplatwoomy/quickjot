@@ -3,6 +3,7 @@ package dev.quickjot;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.database.SQLException;
 import android.graphics.Bitmap;
@@ -104,7 +105,7 @@ public final class QuickjotAssistant extends VoiceInteractionService {
             if (value != null) {
                 // Compress it in memory once the keyboard has settled, so that a tap only has to store it.
                 jpeg = new FutureTask<>(() -> Screenshots.encode(value));
-                ahead = Screenshots.AHEAD.schedule((Runnable) jpeg::run, 700, TimeUnit.MILLISECONDS);
+                ahead = Screenshots.AHEAD.schedule(jpeg, 700, TimeUnit.MILLISECONDS);
             }
             notifyListener();
         }
@@ -181,6 +182,12 @@ public final class QuickjotAssistant extends VoiceInteractionService {
             }
             frame = new Frame();
             if ((flags & SHOW_WITH_SCREENSHOT) == 0) frame.receive(null);
+            if (showing.outdated()) {
+                SparseArray<Parcelable> draft = new SparseArray<>();
+                showing.editor.saveHierarchyState(draft);
+                setContentView(onCreateContentView());
+                showing.editor.restoreHierarchyState(draft);
+            }
             // Left to the framework, showing the window ends in a call that blocks this thread until
             // Android has copied the screenshot. Draw first and let it report the window afterwards.
             getWindow().show();
@@ -190,16 +197,6 @@ public final class QuickjotAssistant extends VoiceInteractionService {
         }
 
         @Override public void onHandleScreenshot(Bitmap image) { frame.receive(image); }
-
-        // Rotation, text size and display size, as recreating an activity would handle them.
-        @Override public void onConfigurationChanged(Configuration config) {
-            if (showing == null || showing.dismissed || showing.editor.submitting()) return;
-            SparseArray<Parcelable> draft = new SparseArray<>();
-            showing.editor.saveHierarchyState(draft);
-            setContentView(onCreateContentView());
-            showing.editor.restoreHierarchyState(draft);
-            showing.editor.shown();
-        }
 
         @Override public void onBackPressed() { showing.dismiss(); }
 
@@ -213,7 +210,14 @@ public final class QuickjotAssistant extends VoiceInteractionService {
 
         private final class Showing implements Editor.Host {
             final Editor editor = new Editor(new ContextThemeWrapper(getContext(), R.style.CaptureTheme), this);
+            private final Configuration built = new Configuration(getContext().getResources().getConfiguration());
             boolean dismissed;
+
+            // Rotation only needs a new layout. An activity would be recreated for the others too.
+            boolean outdated() {
+                return (built.diff(getContext().getResources().getConfiguration())
+                        & (ActivityInfo.CONFIG_FONT_SCALE | ActivityInfo.CONFIG_DENSITY | ActivityInfo.CONFIG_LOCALE)) != 0;
+            }
 
             @Override public void save(String text) { Outbox.get(getContext()).save(text); }
             @Override public boolean gone() { return dismissed; }

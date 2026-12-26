@@ -34,6 +34,7 @@ final class Editor extends FrameLayout implements Kit {
     }
 
     private final Host host;
+    private final LinearLayout card;
     private final EditText field;
     private final TextView warning, screenshot, state;
     private boolean submitting;
@@ -43,14 +44,12 @@ final class Editor extends FrameLayout implements Kit {
         super(context);
         this.host = host;
         setOnClickListener(v -> { if (!submitting) host.dismiss(); });
-        LinearLayout card = stack(false);
+        card = stack(false);
         card.setClickable(true);
         card.setBackground(rounded(INK, 22, true));
         card.setPadding(dp(8), dp(7), dp(8), dp(3));
         card.setElevation(dp(12));
-        LayoutParams params = new LayoutParams(
-                Math.min(dp(580), getResources().getDisplayMetrics().widthPixels - dp(24)),
-                LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        LayoutParams params = new LayoutParams(0, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         params.bottomMargin = dp(12);
         addView(card, params);
         LinearLayout row = stack(true);
@@ -115,6 +114,12 @@ final class Editor extends FrameLayout implements Kit {
         actions.addView(settings, dp(48), dp(48));
         card.addView(actions);
         field.requestFocus();
+    }
+
+    // Measured rather than read from the display, so the assistant's window can rotate without a new editor.
+    @Override protected void onMeasure(int width, int height) {
+        card.getLayoutParams().width = Math.min(dp(580), MeasureSpec.getSize(width) - dp(24));
+        super.onMeasure(width, height);
     }
 
     /** The queue, preferences and job scheduler are slower than the first frame, so none of them hold it up. */
