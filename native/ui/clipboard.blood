@@ -1,0 +1,141 @@
+namespace ui
+
+/// The two selections of X: the clipboard, and the primary one that a middle click pastes.
+pub struct Clip {
+    /// What this process offers. Nothing while another one owns the selection.
+    priv board: Option<str>
+    priv primary: Option<str>
+}
+
+pub fn Clip.new() -> Clip { Clip { board: .None, primary: .None } }
+
+/// How long to wait for another program to hand over its data.
+const PATIENCE: u64 = 1_500_000_000
+
+pub fn Clip.offer(mut clip: Clip, desk: Desk, primary: bool, text: str) needs { Screen } {
+    X.own(desk.d, if primary { A_PRIMARY } else { desk.atoms.clipboard }, desk.leader, desk.time)
+    if primary { clip.primary = .Some(text.clone()) } else { clip.board = .Some(text.clone()) }
+}
+
+pub fn Clip.lost(mut clip: Clip, desk: Desk, selection: u64) {
+    if selection == A_PRIMARY { clip.primary = .None }
+    if selection == desk.atoms.clipboard { clip.board = .None }
+}
+
+/// Hands our text to a program that asks for it.
+pub fn Clip.answer(clip: Clip, desk: Desk, event: Event) needs { Screen } {
+    let a = desk.atoms
+    let requestor = event.word(40)
+    let selection = event.word(48)
+    let target = event.word(56)
+    // Very old clients leave the property out and mean the target.
+    let property = if event.word(64) != 0 { event.word(64) } else { target }
+    let held = if selection == A_PRIMARY { clip.primary } else { clip.board }
+    let given: u64 = 0
+    if held is .Some(text) {
+        given = property
+        if target == a.targets {
+            let list = [a.targets, a.timestamp, a.utf8, a.text_utf8, a.text_plain, a.text, A_STRING]
+            desk.set(requestor, property, A_ATOM, list)
+        } else if target == a.timestamp {
+            desk.set(requestor, property, A_INTEGER, [desk.time])
+        } else if target == a.utf8 || target == a.text_utf8 || target == a.text_plain || target == a.text {
+            let kind = if target == a.text { a.utf8 } else { target }
+            X.set_bytes(desk.d, requestor, property, kind, 8, 0, text, text.len().to_i32())
+        } else if target == A_STRING {
+            let latin = [if c < 256 { c.to_u8() } else { '?' } for c in text.chars()]
+            X.set_bytes(desk.d, requestor, property, A_STRING, 8, 0, latin, latin.len().to_i32())
+        } else {
+            given = 0
+        }
+    }
+    let reply = Event.empty()
+    reply.set_int(0, SELECTION)
+    reply.words[4] = requestor
+    reply.words[5] = selection
+    reply.words[6] = target
+    reply.words[7] = given
+    reply.words[8] = event.word(72)
+    X.send(desk.d, requestor, 0, 0, mut reply)
+    X.flush(desk.d)
+}
+
+/// What a paste brings.
+pub enum Pasted {
+    Nothing
+    Text(str)
+    /// The bytes of an image file.
+    Image(Vec<u8>)
+}
+
+/// Asks for the clipboard's contents and waits for them, so that keys typed after a paste land after it.
+pub fn Clip.take(clip: Clip, desk: Desk, primary: bool) -> Pasted needs { Screen, std.sys.Clock } {
+    let own = if primary { clip.primary } else { clip.board }
+    if own is .Some(text) { return .Text(text.clone()) }
+    let a = desk.atoms
+    let selection = if primary { A_PRIMARY } else { a.clipboard }
+    let offered: Vec<u64> = []
+    if fetch(desk, selection, a.targets) is .Some(list) { for i in 0..list.len() / 8 { offered.push(std.bytes.load_u64_le(list, i * 8)) } }
+    if !primary {
+        for image in [a.png, a.jpeg, a.bmp, a.tiff, a.webp, a.gif] {
+            if offered.contains(image) { return .Image(fetch(desk, selection, image) ?? []) }
+        }
+    }
+    for kind in [a.utf8, a.text_utf8, A_STRING, a.text_plain] {
+        if !offered.is_empty() && !offered.contains(kind) { continue }
+        if fetch(desk, selection, kind) is .Some(bytes) {
+            if kind == A_STRING { return .Text(from_latin(bytes)) }
+            return .Text(std.text.from_utf8_lossy(bytes))
+        }
+    }
+    .Nothing
+}
+
+priv fn from_latin(bytes: [u8]) -> str {
+    let text = std.text.with_capacity(bytes.len())
+    for b in bytes { text.push_scalar(b.to_u32()) }
+    text
+}
+
+/// One conversion of a selection, whole or in pieces.
+priv fn fetch(desk: Desk, selection: u64, target: u64) -> Option<Vec<u8>> needs { Screen, std.sys.Clock } {
+    let d = desk.d
+    let property = desk.atoms.transfer
+    let limit = std.sys.Clock.now() + PATIENCE
+    X.delete_property(d, desk.leader, property)
+    X.convert(d, selection, target, property, desk.leader, desk.time)
+    let event = Event.empty()
+    if !wait(desk, SELECTION, mut event, limit) || event.word(56) == 0 { return .None }
+    // The property itself was announced too.
+    while X.take_type(d, desk.leader, PROPERTY, mut event) != 0 {}
+    let (bytes, kind) = desk.collect(property)
+    if kind != desk.atoms.incr { return .Some(move bytes) }
+    // Deleting the property asked for the first piece. An empty one is the last.
+    let whole: Vec<u8> = []
+    loop {
+        if !wait(desk, PROPERTY, mut event, limit + whole.len() * 100) { return .None }
+        if event.word(40) != property || event.int(56) != 0 { continue }
+        let (piece, _) = desk.collect(property)
+        if piece.is_empty() { return .Some(move whole) }
+        whole.append_move(move piece)
+    }
+}
+
+/// Reads and deletes a property. Words come as 8 bytes each.
+priv fn Desk.collect(desk: Desk, property: u64) -> (Vec<u8>, u64) needs { Screen } {
+    let (data, items, format, kind) = desk.read(desk.leader, property, 0, 0x1000_0000, true)
+    let bytes = c_bytes(data, items * (if format == 32 { 8 } else { format.to_u64() / 8 }))
+    if data != 0 { X.free(data) }
+    (move bytes, kind)
+}
+
+priv fn wait(desk: Desk, kind: i32, mut event: Event, limit: u64) -> bool needs { Screen, std.sys.Clock } {
+    X.flush(desk.d)
+    loop {
+        if X.take_type(desk.d, desk.leader, kind, mut event) != 0 { return true }
+        let now = std.sys.Clock.now()
+        if now >= limit { return false }
+        let fds = [PollFd { fd: X.fd(desk.d), events: 1 }]
+        let _ = C.poll(mut fds, std.ffi.CULong.from_u64(1), ((limit - now) / MS + 1).to_i32())
+    }
+}

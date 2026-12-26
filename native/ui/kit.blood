@@ -1,0 +1,42 @@
+namespace ui
+
+/// Everything a window's code may call on.
+pub bundle Host = {
+    X, Xi, C, Cairo, Pango, Pixbuf, core.Sqlite, core.Posix, core.Locale, std.sys.Env, std.sys.Fs, std.sys.Clock,
+    std.sys.Random
+}
+
+/// What the windows share.
+pub struct Kit {
+    pub desk: Desk
+    pub fonts: Type
+    pub store: core.Store
+    pub worker: core.Worker
+    pub timers: Timers
+    pub clip: Clip
+    pub pictures: Pictures
+    pub link: Link
+    pub tip: Tip
+    pub menu: Menu
+    /// Another window should come up once this event is dealt with.
+    pub next: Next
+}
+
+@derive(Copy, Eq)
+pub enum Next { Stay, Settings, Quit }
+
+/// The connection as the worker last described it, and how much is waiting for it.
+pub struct Link {
+    pub state: str
+    /// The inbox in Notion, or empty.
+    pub url: str
+    pub connected: bool
+    pub error: str
+    pub count: u64
+}
+
+/// Until the worker has looked, a known inbox counts as connected.
+pub fn Link.looks_connected(link: Link) -> bool { link.connected || link.state == "start" && !link.url.is_empty() }
+
+/// How long the caret stays on or off, as Qt does without a desktop setting.
+pub const BLINK: u64 = 600

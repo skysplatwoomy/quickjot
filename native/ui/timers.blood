@@ -1,0 +1,51 @@
+namespace ui
+
+/// The things that happen by themselves, at most one of each at a time.
+@derive(Copy, Eq)
+pub enum Tick {
+    /// The caret's next change.
+    Blink
+    /// Reading the inbox again after its contents may have changed.
+    Reload
+    /// A tooltip appears.
+    Tip
+    /// Scrolling while a selection is dragged past the edge.
+    Drag
+}
+
+pub struct Timers { priv due: Vec<Alarm> = [] }
+
+@derive(Copy)
+priv struct Alarm { tick: Tick, at: u64 }
+
+const MS: u64 = 1_000_000
+
+pub fn Timers.start(mut t: Timers, tick: Tick, ms: u64) needs { std.sys.Clock } {
+    t.stop(tick)
+    t.due.push(Alarm { tick, at: std.sys.Clock.now() + ms * MS })
+}
+
+pub fn Timers.stop(mut t: Timers, tick: Tick) { t.due.retain { a => a.tick != tick } }
+
+/// Milliseconds until the next one, or -1 to sleep until something else happens.
+pub fn Timers.wait(t: Timers) -> i32 needs { std.sys.Clock } {
+    if t.due.is_empty() { return -1 }
+    let first = t.due[0].at
+    for a in t.due { first = std.num.min(first, a.at) }
+    let now = std.sys.Clock.now()
+    if first <= now { 0 } else { ((first - now + MS - 1) / MS).to_i32() }
+}
+
+/// One that is due, which is then no longer set.
+pub fn Timers.take(mut t: Timers) -> Option<Tick> needs { std.sys.Clock } {
+    if t.due.is_empty() { return .None }
+    let now = std.sys.Clock.now()
+    for a in t.due {
+        if a.at <= now {
+            let tick = a.tick
+            t.stop(tick)
+            return .Some(tick)
+        }
+    }
+    .None
+}

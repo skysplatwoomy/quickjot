@@ -23,7 +23,10 @@ import android.widget.Toast;
 
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public final class SettingsActivity extends Ui {
     private Vault vault;
@@ -31,7 +34,14 @@ public final class SettingsActivity extends Ui {
     private TextView connect, status, disconnect, helper, retry, assistant, screenHelp;
     private LinearLayout pending, form;
     private boolean busy;
-    private final SharedPreferences.OnSharedPreferenceChangeListener change = (prefs, key) -> refresh();
+    private final DateTimeFormatter time = DateTimeFormatter.ofPattern("d MMM · HH:mm");
+    private Map<String, View> rows = Collections.emptyMap();
+    private final Runnable refresh = this::refresh;
+    private final SharedPreferences.OnSharedPreferenceChangeListener change = (prefs, key) -> {
+        // One edit reports every key it changed.
+        status.removeCallbacks(refresh);
+        status.post(refresh);
+    };
 
     @Override protected void onCreate(Bundle bundle) {
         super.onCreate(bundle);
@@ -161,20 +171,16 @@ public final class SettingsActivity extends Ui {
                 return;
             }
             List<Outbox.Note> notes = store.pending(100);
+            // Each delivery comes back here, and the ideas still waiting have not changed.
+            Map<String, View> shown = new HashMap<>();
             add(pending, text(count + " pending · Tap an idea to copy", 13, MUTED), 0);
             for (Outbox.Note note : notes) {
-                String when = OffsetDateTime.parse(note.captured()).format(DateTimeFormatter.ofPattern("d MMM · HH:mm"));
-                TextView row = text(when + "    " + note.body(), 15, WHITE);
-                if (note.screenshot()) {
-                    row.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_screenshot, 0, 0, 0);
-                    row.setCompoundDrawablePadding(dp(8));
-                }
-                row.setPadding(dp(8), dp(14), dp(8), dp(14));
-                row.setBackground(touch(INK, 9));
-                row.setOnClickListener(v -> getSystemService(ClipboardManager.class)
-                        .setPrimaryClip(ClipData.newPlainText("Quickjot idea", note.body())));
+                View row = rows.get(note.id());
+                if (row == null) row = row(note);
+                shown.put(note.id(), row);
                 add(pending, row, 6);
             }
+            rows = shown;
             for (Outbox.Check change : store.checks()) {
                 Recent.Item item = change.item();
                 String operation = item.done() ? "Mark done" : "Reopen";
@@ -184,6 +190,19 @@ public final class SettingsActivity extends Ui {
         } catch (android.database.SQLException e) {
             add(pending, text("Couldn’t open the local queue. Check free space.", 14, ERROR), 0);
         }
+    }
+
+    private View row(Outbox.Note note) {
+        TextView row = text(OffsetDateTime.parse(note.captured()).format(time) + "    " + note.body(), 15, WHITE);
+        if (note.screenshot()) {
+            row.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_screenshot, 0, 0, 0);
+            row.setCompoundDrawablePadding(dp(8));
+        }
+        row.setPadding(dp(8), dp(14), dp(8), dp(14));
+        row.setBackground(touch(INK, 9));
+        row.setOnClickListener(v -> getSystemService(ClipboardManager.class)
+                .setPrimaryClip(ClipData.newPlainText("Quickjot idea", note.body())));
+        return row;
     }
 
     private void connect() {

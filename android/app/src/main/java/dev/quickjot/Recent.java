@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Collections;
 import java.util.List;
@@ -31,6 +32,53 @@ final class Recent {
         String url() { return "https://www.notion.so/" + page.replace("-", ""); }
     }
     record Batch(List<Item> items, String next, boolean hasDone) {}
+
+    /** A listed idea, with its search text worked out once instead of on every keystroke. */
+    static final class Row {
+        final Item item;
+        final String search;
+        String time;
+
+        Row(Item item) {
+            this.item = item;
+            search = item.body().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    // The first page of each view, so that reopening the inbox has something to show. It lives as long
+    // as the process and is never written to disk.
+    private static final Batch[] firstPages = new Batch[2];
+    private static String cachedSource;
+
+    static synchronized Batch cached(Vault vault, boolean completed) {
+        return vault.connected() && vault.source().equals(cachedSource) ? firstPages[completed ? 1 : 0] : null;
+    }
+
+    void cache(Vault vault, boolean completed, Batch batch) {
+        synchronized (Recent.class) {
+            // A page can arrive after its inbox was disconnected or replaced.
+            if (!vault.connected() || !vault.source().equals(source)) return;
+            if (!source.equals(cachedSource)) forget();
+            cachedSource = source;
+            firstPages[completed ? 1 : 0] = batch;
+        }
+    }
+
+    static synchronized void forget() {
+        cachedSource = null;
+        Arrays.fill(firstPages, null);
+    }
+
+    /** A tick moves the idea to the other view, and only Notion can say where it goes there. */
+    static synchronized void forget(Item item) {
+        for (int i = 0; i < 2; i++) {
+            Batch page = firstPages[i];
+            if (page == null) continue;
+            List<Item> items = new ArrayList<>(page.items());
+            if (items.removeIf(entry -> entry.id().equals(item.id())))
+                firstPages[i] = new Batch(items, page.next(), page.hasDone());
+        }
+    }
 
     private final Notion api;
     private final String source;
@@ -94,6 +142,12 @@ final class Recent {
 
     static List<Item> merge(List<Outbox.Note> local, List<Item> remote, String query,
                             boolean images, List<Outbox.Check> changes, boolean completed) {
+        List<Item> items = new ArrayList<>();
+        for (Row row : filter(merge(local, remote, changes), query, images, completed)) items.add(row.item);
+        return items;
+    }
+
+    static List<Row> merge(List<Outbox.Note> local, List<Item> remote, List<Outbox.Check> changes) {
         Map<String, Item> byId = new HashMap<>();
         for (Outbox.Note note : local) {
             byId.put(note.id(), new Item(null, note.id(), note.body(),
@@ -102,12 +156,19 @@ final class Recent {
         // A successful send can be visible remotely just before the local DELETE.
         for (Item item : remote) byId.put(item.id(), item);
         for (Outbox.Check change : changes) byId.put(change.item().id(), change.item());
-        List<Item> items = new ArrayList<>(byId.values());
+        List<Row> rows = new ArrayList<>(byId.size());
+        for (Item item : byId.values()) rows.add(new Row(item));
+        rows.sort((a, b) -> b.item.captured().compareTo(a.item.captured()));
+        return rows;
+    }
+
+    static List<Row> filter(List<Row> rows, String query, boolean images, boolean completed) {
         String search = query.trim().toLowerCase(Locale.ROOT);
-        items.removeIf(item -> item.done() != completed || (images && !item.screenshot())
-                || !item.body().toLowerCase(Locale.ROOT).contains(search));
-        items.sort((a, b) -> b.captured().compareTo(a.captured()));
-        return items;
+        List<Row> shown = new ArrayList<>();
+        for (Row row : rows)
+            if (row.item.done() == completed && (!images || row.item.screenshot()) && row.search.contains(search))
+                shown.add(row);
+        return shown;
     }
 
     private static JSONObject descending(String field) throws JSONException {

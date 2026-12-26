@@ -1,0 +1,190 @@
+namespace ui
+
+/// The type styles of the design, all Noto Sans.
+@derive(Copy, Eq)
+pub enum Face { Small, Hint, Body, Strong, Title, Idea, Tip }
+
+@derive(Copy)
+priv struct Style { px: i32, weight: i32, ascent: i32, height: i32 }
+
+/// The line metrics are Noto Sans's, rounded up to whole pixels.
+priv fn Face.style(face: Face) -> Style {
+    match face {
+        .Small => Style { px: 12, weight: 400, ascent: 13, height: 17 }
+        .Hint => Style { px: 13, weight: 400, ascent: 14, height: 18 }
+        .Body => Style { px: 14, weight: 400, ascent: 15, height: 20 }
+        .Strong => Style { px: 14, weight: 600, ascent: 15, height: 20 }
+        .Title => Style { px: 22, weight: 600, ascent: 24, height: 31 }
+        .Idea => Style { px: 20, weight: 400, ascent: 22, height: 28 }
+        .Tip => Style { px: 16, weight: 400, ascent: 18, height: 22 }
+    }
+}
+
+pub fn Face.ascent(face: Face) -> i32 { face.style().ascent }
+pub fn Face.height(face: Face) -> i32 { face.style().height }
+/// Where the baseline goes for a line centred between `top` and `top + space`.
+pub fn Face.baseline(face: Face, top: i32, space: i32) -> i32 { top + (space - face.height()) / 2 + face.ascent() }
+
+/// How a layout treats text wider than its box.
+@derive(Copy, Eq)
+pub enum Fit { Natural, Ellipsis, Wrap }
+
+/// A laid out text. It belongs to the cache it came from and is only good until the next lookup or two.
+@derive(Copy)
+pub struct Text { pub layout: u64, pub face: Face, pub w: i32, pub h: i32 }
+
+priv struct Slot { text: str, fit: Fit, width: i32, laid: Text, used: u64 }
+
+/// Fonts, and the most recently used text layouts.
+pub struct Type {
+    pub context: u64
+    /// Attributes for every layout: a word broken over two lines gets no hyphen.
+    priv plain: u64
+    priv fonts: Vec<u64>
+    priv slots: Vec<Slot>
+    priv clock: u64
+}
+
+const KEPT: u64 = 80
+
+/// Starts fontconfig on a thread of its own, so call it early and ask for text late.
+pub fn Type.new() -> Type needs { Cairo, Pango } {
+    let context = Pango.context(Pango.font_map())
+    // Glyphs sit where the font says, not on whole pixels, like Qt's.
+    Pango.round_positions(context, 0)
+    let fonts = [
+        font(face) for face in [Face.Small, Face.Hint, Face.Body, Face.Strong, Face.Title, Face.Idea, Face.Tip]
+    ]
+    let plain = Pango.attributes()
+    Pango.add_attribute(plain, Pango.hyphens(0))
+    Type { context, plain, fonts, slots: [], clock: 0 }
+}
+
+/// How the desktop wants glyphs drawn, in Cairo's numbers. 0 leaves the choice to fontconfig.
+@derive(Copy)
+pub struct Smoothing { pub antialias: i32 = 0, pub subpixels: i32 = 0, pub hinting: i32 = 0 }
+
+pub fn Type.smooth(t: Type, how: Smoothing) needs { Cairo, Pango } {
+    let options = Cairo.font_options()
+    Cairo.font_antialias(options, how.antialias)
+    Cairo.font_subpixels(options, how.subpixels)
+    Cairo.font_hinting(options, how.hinting)
+    Cairo.font_metrics(options, 1)
+    Pango.font_options(t.context, options)
+    Cairo.free_font_options(options)
+}
+
+priv fn font(face: Face) -> u64 needs { Pango } {
+    let style = face.style()
+    let font = Pango.describe()
+    Pango.family(font, c"Noto Sans")
+    Pango.size(font, style.px.to_f64() * PANGO_SCALE)
+    Pango.weight(font, style.weight)
+    font
+}
+
+pub fn Type.font(t: Type, face: Face) -> u64 {
+    let at: u64 = match face { .Small => 0, .Hint => 1, .Body => 2, .Strong => 3, .Title => 4, .Idea => 5, .Tip => 6 }
+    t.fonts[at]
+}
+
+/// A fresh layout that the caller owns.
+pub fn Type.layout(t: Type, face: Face) -> u64 needs { Pango } {
+    let layout = Pango.layout(t.context)
+    Pango.set_font(layout, t.font(face))
+    Pango.set_attributes(layout, t.plain)
+    layout
+}
+
+/// One line at its natural width.
+pub fn Type.line(mut t: Type, face: Face, text: str) -> Text needs { Pango } { t.lay(face, text, .Natural, 0) }
+
+/// One line that ends in an ellipsis where it would pass `width`.
+pub fn Type.elided(mut t: Type, face: Face, text: str, width: i32) -> Text needs { Pango } {
+    t.lay(face, text, .Ellipsis, width)
+}
+
+pub fn Type.wrapped(mut t: Type, face: Face, text: str, width: i32) -> Text needs { Pango } {
+    t.lay(face, text, .Wrap, width)
+}
+
+priv fn Type.lay(mut t: Type, face: Face, text: str, fit: Fit, width: i32) -> Text needs { Pango } {
+    t.clock += 1
+    let oldest: u64 = 0
+    for i in 0..t.slots.len() {
+        let slot = t.slots[i]
+        if slot.width == width && slot.fit == fit && slot.laid.face == face && slot.text == text {
+            let laid = slot.laid
+            t.slots[i].used = t.clock
+            return laid
+        }
+        if slot.used < t.slots[oldest].used { oldest = i }
+    }
+    let layout = if t.slots.len() < KEPT { t.layout(face) } else { t.slots[oldest].laid.layout }
+    Pango.set_font(layout, t.font(face))
+    Pango.set_text(layout, text, text.len().to_i32())
+    Pango.set_single(layout, if fit is .Wrap { 0 } else { 1 })
+    Pango.set_ellipsize(layout, if fit is .Ellipsis { 3 } else { 0 })
+    Pango.set_wrap(layout, 2)
+    Pango.set_width(layout, if fit is .Natural { -1 } else { width * 1024 })
+    let w = Int {}
+    let h = Int {}
+    Pango.extents(layout, mut w, mut h)
+    // Rounded up, unless it is a hair over: that is noise in the last digit.
+    let laid = Text { layout, face, w: (w.value + 970) / 1024, h: Pango.lines(layout) * face.height() }
+    let slot = Slot { text: text.clone(), fit, width, laid, used: t.clock }
+    if t.slots.len() < KEPT { t.slots.push(move slot) } else { t.slots[oldest] = move slot }
+    laid
+}
+
+/// Draws the first line with its left edge at `x`.
+pub fn Painter.text(p: Painter, text: Text, x: i32, baseline: i32, c: Color) needs { Cairo, Pango } {
+    p.line_at(Pango.line(text.layout, 0), x.to_f64(), baseline.to_f64(), c)
+}
+
+pub fn Painter.line_at(p: Painter, line: u64, x: f64, baseline: f64, c: Color) needs { Cairo, Pango } {
+    p.color(c)
+    Cairo.move_to(p.cr, x, baseline)
+    Pango.show_line(p.cr, line)
+}
+
+/// Draws the bytes between two offsets of a line again as selected.
+pub fn Painter.selection(p: Painter, line: u64, x: f64, top: f64, from: u64, to: u64, face: Face) needs { Screen } {
+    Cairo.save(p.cr)
+    p.ranges(line, x, top, from, to, face.height().to_f64())
+    Cairo.clip(p.cr)
+    p.color(CHOSEN)
+    Cairo.paint(p.cr)
+    p.line_at(line, x, top + face.ascent().to_f64(), WHITE)
+    Cairo.restore(p.cr)
+}
+
+/// A path of one rectangle for each visual run between two offsets of a line, from edge to edge of whole pixels.
+pub fn Painter.ranges(p: Painter, line: u64, x: f64, top: f64, from: u64, to: u64, height: f64) needs { Screen } {
+    let list = Word {}
+    let count = Int {}
+    Pango.line_ranges(line, from.to_i32(), to.to_i32(), mut list, mut count)
+    let runs = count.value.to_u64()
+    let ends = Vec.filled(runs * 2, 0u32)
+    C.copy_ints(mut ends, list.value, std.ffi.CSize.from_u64(runs * 8))
+    Pango.free_ranges(list.value)
+    Cairo.new_path(p.cr)
+    for i in 0..runs {
+        let left = (x + ends[i * 2].to_i32().to_f64() / PANGO_SCALE + 0.5).floor()
+        let right = (x + ends[i * 2 + 1].to_i32().to_f64() / PANGO_SCALE + 0.5).floor()
+        Cairo.rectangle(p.cr, left, top, right - left, height)
+    }
+}
+
+/// Draws every line of a wrapped text from `top`, each `space` wide and either centred or flush left.
+pub fn Painter.lines(p: Painter, text: Text, x: i32, top: i32, space: i32, centred: bool, c: Color) needs { Cairo, Pango } {
+    p.color(c)
+    for i in 0..Pango.lines(text.layout) {
+        let line = Pango.line(text.layout, i)
+        let size = Extents {}
+        Pango.line_extents(line, 0, mut size)
+        let left = if centred { x + (space - size.w / 1024) / 2 } else { x }
+        Cairo.move_to(p.cr, left.to_f64(), (top + i * text.face.height() + text.face.ascent()).to_f64())
+        Pango.show_line(p.cr, line)
+    }
+}

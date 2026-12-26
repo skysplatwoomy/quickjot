@@ -1,0 +1,68 @@
+namespace ui
+
+/// A vertical scroll position, in design pixels.
+@derive(Copy, Eq)
+pub struct Scroll {
+    pub at: i32 = 0
+    /// The height that shows.
+    pub view: i32 = 0
+    /// The height there is.
+    pub content: i32 = 0
+    /// What is left of small steps that did not make a pixel, in 256ths.
+    priv rest: i32 = 0
+}
+
+const SHORTEST: i32 = 30
+
+pub fn Scroll.end(s: Scroll) -> i32 { std.num.max(s.content - s.view, 0) }
+pub fn Scroll.is_needed(s: Scroll) -> bool { s.content > s.view }
+
+pub fn Scroll.to(mut s: Scroll, at: i32) { s.at = std.num.clamp(at, 0, s.end()) }
+
+/// Scrolls by a part of a pixel or more. Small steps add up.
+pub fn Scroll.roll(mut s: Scroll, by: f64) {
+    let all = (by * 256.0).round().to_i32() + s.rest
+    let to = s.at + all / 256
+    s.to(to)
+    s.rest = if s.at == to { all % 256 } else { 0 }
+}
+
+pub fn Scroll.fit(mut s: Scroll, view: i32, content: i32) {
+    s.view = view
+    s.content = content
+    s.to(s.at)
+}
+
+/// Moves just enough to bring `top` to `bottom` into view.
+pub fn Scroll.reveal(mut s: Scroll, top: i32, bottom: i32) {
+    if top < s.at { s.to(top) } else if bottom > s.at + s.view { s.to(bottom - s.view) }
+}
+
+/// The scrollbar's handle on a track.
+pub fn Scroll.handle(s: Scroll, track: Rect) -> Rect {
+    if !s.is_needed() { return Rect {} }
+    let h = std.num.max((track.h.to_i64() * s.view.to_i64() / s.content.to_i64()).to_i32(), SHORTEST)
+    let y = ((track.h - h).to_i64() * s.at.to_i64() / s.end().to_i64()).to_i32()
+    Rect { x: track.x, y: track.y + y, w: track.w, h }
+}
+
+/// Starts dragging the scrollbar's handle and returns where on it, or moves a page towards a press beside it.
+pub fn Scroll.press(mut s: Scroll, track: Rect, y: i32) -> i32 {
+    let handle = s.handle(track)
+    if y < handle.y { s.to(s.at - s.view) } else if y >= handle.bottom() { s.to(s.at + s.view) } else {
+        return y - handle.y
+    }
+    -1
+}
+
+/// Follows a handle whose top was dragged to `y`.
+pub fn Scroll.drag(mut s: Scroll, track: Rect, y: i32) {
+    let room = track.h - s.handle(track).h
+    if room > 0 { s.to(((y - track.y).to_i64() * s.end().to_i64() / room.to_i64()).to_i32()) }
+}
+
+/// The rows of a list that show, from the first up to but not including the last, when each is `height` high.
+pub fn Scroll.rows(s: Scroll, height: i32, count: u64) -> (u64, u64) {
+    let first = std.num.min((s.at / height).to_u64(), count)
+    (first, std.num.min(((s.at + s.view + height - 1) / height).to_u64(), count))
+}

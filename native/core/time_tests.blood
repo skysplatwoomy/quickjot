@@ -1,0 +1,36 @@
+namespace core
+
+/// The machine's zone through the same C call the clock uses.
+fn python_time(code: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("/usr/bin/python3")
+    std.sys.arg(mut command, "-c")
+    std.sys.arg(mut command, "import sys; sys.path.insert(0, '../desktop'); sys.dont_write_bytecode = True\nfrom datetime import datetime, timezone; from quickjot.recent import Entry\n$code")
+    std.sys.Process.run(command)?.stdout.trim()
+}
+
+test "timestamps match recent.py" {
+    provide { Locale, std.sys.Host } {
+        let now = now_ms()
+        for ms in [now, now - 86_400_000, now - 40 * 86_400_000, now - 200 * 86_400_000, 1_700_000_000_999, 951_782_400_000] {
+            let item = Entry.new("", "", ms)
+            let make = "print(Entry('', '', datetime.fromtimestamp($ms / 1000, timezone.utc)"
+            assert timestamp(item, now) == python_time("$make).timestamp)")?
+            item.page = "p"
+            assert timestamp(item, now) == python_time("$make, 'p').timestamp)")?
+            item.syncing = true
+            assert timestamp(item, now).ends_with("   ·   Pending")
+            assert local_iso(ms) == python_time("print(datetime.fromtimestamp($ms / 1000).astimezone().isoformat(timespec='milliseconds'))")?
+            assert instant(local_iso(ms)) == ms && instant(utc_iso(ms)) == ms
+        }
+        assert timestamp(Entry.new("", "", 0), now) == ""
+    }
+}
+
+test "times in other zones" {
+    provide { Locale, std.sys.Host } {
+        assert instant("2026-12-24T09:10:11.123456+05:30") == 1_798_083_611_123
+        assert instant("2026-12-24T09:10:11-05:00") == 1_798_121_411_000
+        assert instant("2026-12-24T09:10:11") == 0 && instant("yesterday") == 0 && instant("") == 0
+        assert clock_label("2026-12-04T09:10:11.123+05:30") == "04 Dec · 09:10" && clock_label("bad") == ""
+    }
+}

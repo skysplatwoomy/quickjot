@@ -1,0 +1,81 @@
+namespace ui
+
+priv fn entry(id: u64, done: bool) -> core.Entry {
+    let e = core.Entry.new("e$id", "Idea $id", 1_000_000 - id.to_i64() * 1000)
+    e.page = "p$id"
+    e.done = done
+    e
+}
+
+priv fn page(from: u64, to: u64, done: bool) -> Vec<core.Entry> { [entry(i, done) for i in from..to] }
+
+priv fn ids(cache: Cache, done: bool) -> str {
+    std.text.join([e.id.clone() for e in cache.entries if e.done == done], " ")
+}
+
+test "a page replaces its own view only" {
+    let c = Cache {}
+    c.receive(false, false, page(0, 3, false), "x")
+    c.receive(true, false, page(10, 12, true), "")
+    assert ids(c, false) == "e0 e1 e2" && ids(c, true) == "e10 e11"
+    c.receive(false, false, page(1, 3, false), "")
+    assert ids(c, false) == "e1 e2" && ids(c, true) == "e10 e11"
+    assert c.open.known && c.open.cursor == "" && c.done.first == 2
+}
+
+test "a refresh keeps the older pages that were loaded, unless there is a gap" {
+    let c = Cache {}
+    c.receive(false, false, page(10, 13, false), "a")
+    c.receive(false, true, page(13, 16, false), "b")
+    assert c.open.cursor == "b" && c.open.first == 3
+    // Two new ideas push two others off the first page, and one was deleted in Notion.
+    c.receive(false, false, [entry(8, false), entry(9, false), entry(11, false)], "c")
+    assert ids(c, false) == "e8 e9 e11 e12 e13 e14 e15" && c.open.cursor == "b"
+    // Nothing in common: something may be missing in between.
+    c.receive(false, false, page(1, 4, false), "d")
+    assert ids(c, false) == "e1 e2 e3" && c.open.cursor == "d"
+}
+
+test "closing the inbox keeps the first pages" {
+    let c = Cache {}
+    c.receive(false, false, page(0, 3, false), "a")
+    c.receive(false, true, page(3, 6, false), "b")
+    c.receive(true, false, page(10, 12, true), "z")
+    c.trim()
+    assert ids(c, false) == "e0 e1 e2" && ids(c, true) == "e10 e11"
+    assert c.open.cursor == "" && c.done.cursor == "z"
+}
+
+test "a tick moves the row to the other view, first pages included" {
+    let c = Cache {}
+    c.receive(false, false, page(0, 3, false), "a")
+    c.receive(false, true, page(3, 5, false), "b")
+    c.move_entry(entry(1, false), true)
+    assert ids(c, false) == "e0 e2 e3 e4" && ids(c, true) == "e1" && c.open.first == 2 && c.done.first == 1
+    c.trim()
+    assert ids(c, false) == "e0 e2" && ids(c, true) == "e1"
+    c.move_entry(entry(99, false), true)
+    assert ids(c, true) == "e1"
+}
+
+test "a queued tick wins over a page that does not know about it yet" {
+    let c = Cache {}
+    c.receive(false, false, page(0, 3, false), "")
+    let ticked = entry(1, true)
+    ticked.syncing = true
+    let checks = [core.Check { entry: move ticked, blocked: false, error: "" }]
+    c.move_entry(entry(1, false), true)
+    c.receive(false, false, page(0, 3, false), "")
+    let merged = core.merge([], c.entries, checks)
+    assert core.filter(merged, "", false, false).len() == 2
+    let done = core.filter(merged, "", false, true)
+    assert done.len() == 1 && merged[done[0]].id == "e1" && merged[done[0]].syncing
+}
+
+test "disconnecting forgets everything" {
+    let c = Cache {}
+    c.receive(false, false, page(0, 3, false), "a")
+    c.has_done = false
+    c.forget()
+    assert c.entries.is_empty() && !c.open.known && c.has_done
+}

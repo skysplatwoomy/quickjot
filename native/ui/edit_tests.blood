@@ -1,0 +1,93 @@
+namespace ui
+
+/// Marks for text whose characters are all single code points.
+priv fn plain_marks(text: str) -> Vec<u8> {
+    let marks: Vec<u8> = []
+    for i in 0..=text.len() {
+        let bits = if text.is_char_boundary(i) { STOP | WHOLE } else { 0u8 }
+        marks.push(if i < text.len() && text.byte(i) == ' ' { bits | SPACE } else { bits })
+    }
+    marks
+}
+
+priv fn typed(mut e: Edit, text: str) { for c in text.chars() { e.insert(std.text.from_scalar(c)) } }
+
+test "typing replaces the selection and undoes as one step" {
+    let e = Edit {}
+    typed(mut e, "one two")
+    e.select(4, 7)
+    typed(mut e, "2!")
+    assert e.text == "one 2!" && e.caret == 6
+    e.undo()
+    assert e.text == "one two" && e.selected() == "two"
+    e.undo()
+    assert e.text == "" && !e.can_undo()
+    e.redo()
+    e.redo()
+    assert e.text == "one 2!" && e.caret == 6 && !e.can_redo()
+}
+
+test "a caret move or another kind of edit starts a new undo step" {
+    let e = Edit {}
+    typed(mut e, "abcd")
+    e.backspace(plain_marks(e.text))
+    e.backspace(plain_marks(e.text))
+    assert e.text == "ab"
+    e.undo()
+    assert e.text == "abcd" && e.caret == 4
+    e.move_to(0, false)
+    e.delete(plain_marks(e.text))
+    e.delete(plain_marks(e.text))
+    assert e.text == "cd"
+    e.undo()
+    assert e.text == "abcd" && e.caret == 0
+}
+
+test "typing after an undo drops what could be redone" {
+    let e = Edit.from_text("keep")
+    typed(mut e, " this")
+    e.undo()
+    typed(mut e, "!")
+    e.redo()
+    assert e.text == "keep!"
+}
+
+test "clearing a draft can be undone" {
+    let e = Edit.from_text("draft")
+    typed(mut e, "s")
+    e.clear()
+    assert e.text == "" && e.caret == 0
+    e.undo()
+    assert e.text == "drafts" && e.caret == 6
+}
+
+test "backspace and delete take whole clusters, or a single mark where scripts want it" {
+    // Two flags are four code points of four bytes, and only every second one starts a cluster.
+    let flags = Edit.from_text("🇫🇷🇯🇵")
+    let marks = Vec.filled(17, 0u8)
+    for at in [0u64, 8, 16] { marks[at] = STOP | WHOLE }
+    flags.backspace(marks)
+    assert flags.text == "🇫🇷" && flags.caret == 8
+    flags.move_to(0, false)
+    flags.delete(marks[..9])
+    assert flags.text == ""
+    // Beh with a fatha: Backspace takes the vowel and leaves the letter.
+    let arabic = Edit.from_text("بَ")
+    arabic.backspace([STOP, 0, 0, 0, STOP])
+    assert arabic.text == "ب"
+}
+
+test "word movement stops at punctuation and skips the spaces after a word" {
+    let text = "see  foo.bar(é) end"
+    let marks = plain_marks(text)
+    let stops: Vec<u64> = [0]
+    while stops[stops.len() - 1] < text.len() { stops.push(next_word(text, marks, stops[stops.len() - 1])) }
+    assert stops == [0, 5, 8, 9, 12, 13, 15, 17, 20]
+    let back: Vec<u64> = [text.len()]
+    while back[back.len() - 1] > 0 { back.push(previous_word(text, marks, back[back.len() - 1])) }
+    back.reverse()
+    assert back == stops
+    assert word_at(text, marks, 1) == (0, 3)
+    assert word_at(text, marks, 10) == (9, 12)
+    assert word_at("", plain_marks(""), 0) == (0, 0)
+}
