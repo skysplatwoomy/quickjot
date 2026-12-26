@@ -176,6 +176,7 @@ public final class QuickjotAssistant extends VoiceInteractionService {
 
         @Override public void onShow(Bundle args, int flags) {
             frame.close();
+            leaving = null;
             if (locked()) {
                 finish();
                 return;
