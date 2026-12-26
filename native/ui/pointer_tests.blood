@@ -1,0 +1,20 @@
+namespace ui
+
+test "an axis finds its value among those sent" {
+    // Axes 0, 3 and 9 were sent.
+    let mask: Vec<u8> = [0b0000_1001, 0b0000_0010]
+    assert place_of(mask, 0) == .Some(0)
+    assert place_of(mask, 1) == .None
+    assert place_of(mask, 3) == .Some(1)
+    assert place_of(mask, 9) == .Some(2)
+    assert place_of(mask, 16) == .None
+}
+
+test "small steps of an axis add up to its notches" {
+    let axis = Axis { device: 1, number: 3, notch: 15.0, last: 100.0 }
+    assert axis.advance(107.5) == 0.5
+    assert axis.advance(115.0) == 0.5
+    assert axis.advance(100.0) == -1.0
+    let reversed = Axis { device: 1, number: 3, notch: -15.0, last: 0.0 }
+    assert reversed.advance(15.0) == -1.0
+}

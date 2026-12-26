@@ -1,0 +1,66 @@
+namespace ui
+
+/// A key press, after the input method had its say.
+pub struct Key {
+    /// The keysym in the active layout.
+    pub sym: u64
+    /// For shortcuts: the Latin letter on this key, in lower case, whatever the active layout.
+    pub latin: u64
+    pub state: u32
+    /// What it types.
+    pub text: str
+    /// Held down.
+    pub repeat: bool
+}
+
+pub fn Key.control(key: Key) -> bool { key.state & CONTROL != 0 }
+pub fn Key.shift(key: Key) -> bool { key.state & SHIFT != 0 }
+pub fn Key.alt(key: Key) -> bool { key.state & ALT != 0 }
+/// Control and a letter, with nothing else but the locks.
+pub fn Key.is_command(key: Key, letter: u8) -> bool {
+    key.latin == letter.to_u64() && key.state & (CONTROL | SHIFT | ALT | SUPER) == CONTROL
+}
+
+pub const K_BACKSPACE: u64 = 0xff08
+pub const K_TAB: u64 = 0xff09
+pub const K_BACK_TAB: u64 = 0xfe20
+pub const K_ENTER: u64 = 0xff0d
+pub const K_ESCAPE: u64 = 0xff1b
+pub const K_HOME: u64 = 0xff50
+pub const K_LEFT: u64 = 0xff51
+pub const K_UP: u64 = 0xff52
+pub const K_RIGHT: u64 = 0xff53
+pub const K_DOWN: u64 = 0xff54
+pub const K_PAGE_UP: u64 = 0xff55
+pub const K_PAGE_DOWN: u64 = 0xff56
+pub const K_END: u64 = 0xff57
+pub const K_INSERT: u64 = 0xff63
+pub const K_DELETE: u64 = 0xffff
+pub const K_MENU: u64 = 0xff67
+pub const K_F10: u64 = 0xffc7
+pub const K_SPACE: u64 = 0x20
+
+/// Asks for the menu that the right mouse button opens.
+pub fn Key.wants_menu(key: Key) -> bool { key.sym == K_MENU || key.sym == K_F10 && key.shift() }
+
+/// No modifier is held.
+pub fn Key.is_bare(key: Key) -> bool { key.state & (CONTROL | SHIFT | ALT | SUPER) == 0 }
+
+/// Folds the number pad on to the keys it stands for.
+pub fn plain_keysym(sym: u64) -> u64 {
+    match sym {
+        0xff8d => K_ENTER
+        0xff95 => K_HOME
+        0xff96 => K_LEFT
+        0xff97 => K_UP
+        0xff98 => K_RIGHT
+        0xff99 => K_DOWN
+        0xff9a => K_PAGE_UP
+        0xff9b => K_PAGE_DOWN
+        0xff9c => K_END
+        0xff9e => K_INSERT
+        0xff9f => K_DELETE
+        0xff80 => K_SPACE
+        _ => sym
+    }
+}

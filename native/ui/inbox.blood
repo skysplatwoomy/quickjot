@@ -1,0 +1,520 @@
+namespace ui
+
+/// The inbox under the editor: a list of ideas from Notion and this device, and one idea read in full.
+pub struct Inbox {
+    pub open: bool
+    pub rect: Rect
+    /// What the search box says, and where it goes. The popup owns the box itself.
+    pub query: str
+    pub search_rect: Rect
+    /// Shows completed ideas.
+    pub done: bool
+    /// Shows only screenshots.
+    pub shots: bool
+    pub cache: Cache
+    priv local: Vec<core.Entry>
+    priv checks: Vec<core.Check>
+    /// Everything loaded, and what the rows say about it. A label is made the first time its row shows.
+    priv all: Vec<core.Entry>
+    priv labels: Vec<Option<Label>>
+    /// Positions in `all` of the ideas that match, in order.
+    pub rows: Vec<u64>
+    pub list: Scroll
+    pub list_rect: Rect
+    /// The selected row, and the one under the pointer.
+    pub current: u64
+    pub hover: Option<u64>
+    pub notice: str
+    empty: str
+    /// Numbers for the reads in flight. 0 for none.
+    priv serial: u32
+    pub reading: u32
+    priv previewing: u32
+    /// The read asks for the next page, or replaces everything loaded.
+    priv append: bool
+    priv whole: bool
+    /// One idea is open.
+    pub detail: bool
+    pub selected: core.Entry
+    pub reader: Reader
+    pub page: Scroll
+    pub page_rect: Rect
+    priv when: str
+    priv photo: Option<Picture>
+    priv photo_note: str
+}
+
+priv struct Label { title: str, stamp: str }
+
+pub const ROW: i32 = 58
+/// Left of this a click on a row ticks it.
+pub const BOX_SIDE: i32 = 40
+const BAR: i32 = 8
+
+pub fn Inbox.new() -> Inbox {
+    Inbox {
+        open: false, rect: Rect {}, query: "", search_rect: Rect {}, done: false, shots: false,
+        cache: Cache {}, local: [], checks: [], all: [], labels: [], rows: [], list: Scroll {}, list_rect: Rect {},
+        current: 0, hover: .None, notice: "", empty: "", serial: 0, reading: 0, previewing: 0, append: false,
+        whole: false, detail: false, selected: core.Entry.new("", "", 0), reader: Reader.new(), page: Scroll {},
+        page_rect: Rect {}, when: "", photo: .None, photo_note: "",
+    }
+}
+
+/// The buttons that belong to the inbox, in tab order.
+pub fn inbox_buttons() -> Vec<Button> {
+    [
+        Button.new(.Open, .Flat, "Open", .None, "View open ideas"),
+        Button.new(.Done, .Flat, "Done", .None, "View completed ideas"),
+        Button.new(.Shots, .Flat, " Screenshots", .Some(.Screenshot), "Show screenshots only"),
+        Button.new(.Refresh, .Flat, "Refresh", .None, ""),
+        Button.new(.More, .Flat, "Load more", .None, ""),
+        Button.new(.External, .Flat, " Open in Notion", .Some(.External), "Open in Notion (Ctrl+O)"),
+        Button.new(.Back, .Flat, "‹ Inbox", .None, "Return to inbox (Esc)"),
+        Button.new(.Mark, .Flat, "Mark done", .None, ""),
+        Button.new(.Copy, .Flat, "Copy", .None, ""),
+        Button.new(.Visit, .Flat, " Open in Notion", .Some(.External), ""),
+    ]
+}
+
+/// Empties the panel for the next time. What Notion sent stays in the cache.
+pub fn Inbox.close(mut i: Inbox, mut c: Controls, mut kit: Kit) needs { Host } {
+    i.open = false
+    i.leave_detail()
+    i.reading = 0
+    kit.timers.stop(.Reload)
+    i.query = ""
+    i.done = false
+    i.shots = false
+    i.cache.trim()
+    i.local = []
+    i.checks = []
+    i.all = []
+    i.labels = []
+    i.rows = []
+    i.current = 0
+    i.hover = .None
+    i.list = Scroll {}
+    c.check(.Inbox, false)
+    c.check(.Shots, false)
+    i.dress(mut c, kit)
+}
+
+/// Shows what is in memory at once and asks Notion for news. `append` asks for the next page, `whole` for a fresh
+/// start.
+pub fn Inbox.load(mut i: Inbox, mut c: Controls, mut kit: Kit, append: bool, whole: bool) needs { Host } {
+    kit.timers.stop(.Reload)
+    if !i.load_local(kit) {
+        i.dress(mut c, kit)
+        return
+    }
+    if kit.link.connected {
+        i.append = append
+        i.whole = whole
+        i.serial += 1
+        i.reading = i.serial
+        i.notice = "Checking Notion…"
+        let cursor = if append { i.cache.page(i.done).cursor.clone() } else { "" }
+        kit.worker.send(.Read { request: i.reading, cursor: move cursor, done: i.done })
+    } else {
+        i.cache.forget()
+        i.reading = 0
+        i.notice = "On this device"
+    }
+    i.render()
+    i.dress(mut c, kit)
+}
+
+priv fn Inbox.load_local(mut i: Inbox, kit: Kit) -> bool needs { Host } {
+    try {
+        i.local = kit.store.recent()?
+        i.checks = kit.store.checks()?
+        true
+    } catch {
+        core.Problem { .. } => {
+            i.notice = "Couldn’t read the local queue."
+            false
+        }
+    }
+}
+
+/// Takes in a page from Notion. True when it was the one being waited for.
+pub fn Inbox.received(
+    mut i: Inbox, mut c: Controls, kit: Kit, request: u32, move entries: Vec<core.Entry>, move cursor: str, has_done: bool,
+    error: str,
+) -> bool needs { Host } {
+    if !i.open || request != i.reading { return false }
+    i.reading = 0
+    if error.is_empty() {
+        i.cache.has_done = has_done
+        if i.whole { i.cache.page_drop(i.done) }
+        i.cache.receive(i.done, i.append, move entries, move cursor)
+    }
+    i.notice = if !error.is_empty() { error.clone() } else if i.cache.has_done { "Newest first" } else {
+        "Add a Done checkbox in Notion to tick ideas."
+    }
+    if i.load_local(kit) {
+        for check in i.checks { if check.blocked { i.notice = check.error.clone() } }
+    }
+    i.render()
+    i.dress(mut c, kit)
+    true
+}
+
+/// Puts everything loaded in order after a change.
+priv fn Inbox.render(mut i: Inbox) {
+    let chosen = i.current_id()
+    let anchor = i.row_id(i.list.at / ROW)
+    i.all = core.merge(i.local, i.cache.entries, i.checks)
+    i.labels = [Option<Label>.None for _ in i.all]
+    i.filter()
+    // Keep the same idea selected and the same rows in view, wherever the new ones went.
+    for row in 0..i.rows.len() {
+        let id: view str = i.all[i.rows[row]].id
+        if !chosen.is_empty() && id == chosen { i.current = row }
+        if i.list.at > 0 && !anchor.is_empty() && id == anchor {
+            let past = i.list.at % ROW
+            i.list.content = i.rows.len().to_i32() * ROW
+            i.list.to(row.to_i32() * ROW + past)
+        }
+    }
+}
+
+/// Finds the matching rows. This is all a keystroke in the search box needs.
+priv fn Inbox.filter(mut i: Inbox) {
+    i.rows = core.filter(i.all, i.query, i.shots, i.done)
+    i.list.fit(i.list.view, i.rows.len().to_i32() * ROW)
+    i.current = std.num.min(i.current, std.num.max(i.rows.len(), 1) - 1)
+    i.hover = .None
+    i.empty = if i.reading != 0 && !i.cache.page(i.done).known { "" } else if !i.query.trim().is_empty() {
+        "No matching ideas"
+    } else if i.shots { "No screenshots here yet" } else if i.done { "No completed ideas yet" } else {
+        "No ideas here yet"
+    }
+}
+
+/// After the search text or the filter changed: the best match is at the top.
+pub fn Inbox.search(mut i: Inbox, query: str) {
+    i.query = query.clone()
+    i.filter()
+    i.current = 0
+    i.list.to(0)
+}
+
+pub fn Inbox.switch(mut i: Inbox, mut c: Controls, mut kit: Kit, done: bool) needs { Host } {
+    i.done = done
+    i.current = 0
+    i.list.to(0)
+    i.load(mut c, mut kit, false, false)
+}
+
+priv fn Inbox.row_id(i: Inbox, row: i32) -> str {
+    if row < 0 || row.to_u64() >= i.rows.len() { "" } else { i.all[i.rows[row.to_u64()]].id.clone() }
+}
+
+priv fn Inbox.current_id(i: Inbox) -> str { i.row_id(i.current.to_i32()) }
+
+pub fn Inbox.has_rows(i: Inbox) -> bool { !i.rows.is_empty() }
+
+/// Which buttons show, and what they say.
+pub fn Inbox.dress(i: Inbox, mut c: Controls, kit: Kit) {
+    let list = i.open && !i.detail
+    let detail = i.open && i.detail
+    for id in [Id.Open, Id.Done, Id.Shots, Id.External] { c.show(id, list) }
+    for id in [Id.Back, Id.Mark, Id.Copy] { c.show(id, detail) }
+    c.check(.Open, !i.done)
+    c.check(.Done, i.done)
+    c.check(.Shots, i.shots)
+    c.show(.Refresh, list && kit.link.connected)
+    c.enable(.Refresh, i.reading == 0)
+    c.show(.More, list && !i.cache.page(i.done).cursor.is_empty())
+    c.enable(.More, i.reading == 0)
+    c.name(.External, if kit.link.url.is_empty() { "Connect Notion" } else { " Open in Notion" })
+    c.show(.Visit, detail && !i.selected.page.is_empty())
+    c.name(.Mark, if i.selected.done { "Reopen" } else { "Mark done" })
+}
+
+/// Puts everything in its place inside `i.rect`.
+pub fn Inbox.arrange(mut i: Inbox, mut c: Controls, mut kit: Kit) needs { Host } {
+    let left = i.rect.x + 4
+    let right = i.rect.right() - 4
+    let top = i.rect.y
+    if i.detail {
+        c.place(.Back, Rect { x: left, y: top + 7, w: c.width(.Back, mut kit.fonts), h: 32 })
+        let x = right
+        for id in [Id.Visit, Id.Copy, Id.Mark] {
+            if c.shown(id) {
+                let w = c.width(id, mut kit.fonts)
+                c.place(id, Rect { x: x - w, y: top + 7, w, h: 32 })
+                x -= w + 6
+            }
+        }
+        i.page_rect = Rect { x: left, y: top + 45, w: right - left, h: i.rect.h - 45 }
+        i.arrange_page(kit)
+        return
+    }
+    let x = right
+    for id in [Id.Refresh, Id.Shots, Id.Done, Id.Open] {
+        if c.shown(id) {
+            let w = c.width(id, mut kit.fonts)
+            c.place(id, Rect { x: x - w, y: top + 5, w, h: 32 })
+            x -= w + 6
+        }
+    }
+    i.search_rect = Rect { x: left, y: top, w: x - left, h: 42 }
+    // A long notice wraps and takes room from the list.
+    x = right
+    for id in [Id.External, Id.More] { if c.shown(id) { x -= c.width(id, mut kit.fonts) + 6 } }
+    let notice = kit.fonts.wrapped(.Hint, i.notice, x - left - 10)
+    let foot = std.num.max(32, notice.h)
+    let foot_top = i.rect.bottom() - foot
+    x = right
+    for id in [Id.External, Id.More] {
+        if c.shown(id) {
+            let w = c.width(id, mut kit.fonts)
+            c.place(id, Rect { x: x - w, y: foot_top + (foot - 32) / 2, w, h: 32 })
+            x -= w + 6
+        }
+    }
+    i.list_rect = Rect { x: left, y: top + 48, w: right - left, h: foot_top - 13 - top - 48 }
+    i.list.fit(i.list_rect.h, i.rows.len().to_i32() * ROW)
+}
+
+/// The list without its scrollbar.
+pub fn Inbox.list_view(i: Inbox) -> Rect { beside_bar(i.list_rect, i.list) }
+pub fn Inbox.page_view(i: Inbox) -> Rect { beside_bar(i.page_rect, i.page) }
+priv fn beside_bar(r: Rect, s: Scroll) -> Rect { Rect { w: if s.is_needed() { r.w - BAR } else { r.w }, ..r } }
+
+/// Where the scrollbar runs.
+pub fn track(r: Rect) -> Rect { Rect { x: r.right() - BAR, y: r.y, w: BAR, h: r.h } }
+
+pub fn Inbox.row_at(i: Inbox, x: i32, y: i32) -> Option<u64> {
+    if i.detail || !i.list_view().contains(x, y) { return .None }
+    let row = ((y - i.list_rect.y + i.list.at) / ROW).to_u64()
+    if row < i.rows.len() { .Some(row) } else { .None }
+}
+
+/// The part of the window a row covers.
+pub fn Inbox.row_rect(i: Inbox, row: u64) -> Rect {
+    let view = i.list_view()
+    Rect { x: view.x, y: view.y + row.to_i32() * ROW - i.list.at, w: view.w, h: ROW }.clip(view)
+}
+
+pub fn Inbox.row_tip(i: Inbox) -> str {
+    match i.hover {
+        .Some(row) if row < i.rows.len() => if i.all[i.rows[row]].done { "Space to reopen" } else { "Space to mark done" }
+        _ => ""
+    }
+}
+
+pub fn Inbox.select(mut i: Inbox, row: u64) {
+    i.current = std.num.min(row, std.num.max(i.rows.len(), 1) - 1)
+    i.list.reveal(i.current.to_i32() * ROW, i.current.to_i32() * ROW + ROW)
+}
+
+/// Moves the selection by some rows. A page is as many as fit.
+pub fn Inbox.step(mut i: Inbox, by: i32) {
+    i.select(std.num.max(i.current.to_i32() + by, 0).to_u64())
+}
+
+pub fn Inbox.page_rows(i: Inbox) -> i32 { std.num.max(i.list.view / ROW, 1) }
+
+/// Ticks a row, or the open idea, or takes the tick back.
+pub fn Inbox.toggle(mut i: Inbox, mut c: Controls, mut kit: Kit, row: u64) needs { Host } {
+    if !i.detail && row >= i.rows.len() { return }
+    let entry = if i.detail { i.selected.clone() } else { i.all[i.rows[row]].clone() }
+    let done = !entry.done
+    if !i.cache.has_done && !entry.syncing {
+        i.notice = "Add a Done checkbox in Notion first."
+        return
+    }
+    let saved = try {
+        kit.store.check(entry, done)?
+        true
+    } catch { core.Problem { .. } => false }
+    if !saved {
+        i.notice = "Couldn’t save the change. Try again."
+        if i.detail { i.when = i.notice.clone() }
+        return
+    }
+    i.leave_detail()
+    i.cache.move_entry(entry, done)
+    kit.worker.send(.Wake)
+    if i.load_local(kit) { i.render() }
+    i.dress(mut c, kit)
+}
+
+/// Opens the selected idea.
+pub fn Inbox.enter_detail(mut i: Inbox, mut c: Controls, mut kit: Kit) needs { Host } {
+    if i.detail || i.current >= i.rows.len() { return }
+    i.selected = i.all[i.rows[i.current]].clone()
+    i.detail = true
+    i.when = core.timestamp(i.selected, core.now_ms())
+    i.page = Scroll {}
+    i.drop_photo()
+    c.name(.Copy, "Copy")
+    if i.selected.screenshot {
+        i.photo_note = "Loading screenshot…"
+        i.serial += 1
+        i.previewing = i.serial
+        if !i.selected.page.is_empty() {
+            let (id, page) = (i.selected.id.clone(), i.selected.page.clone())
+            kit.worker.send(.Preview { request: i.previewing, id: move id, page: move page })
+        } else {
+            let local = kit.store.attachment(i.selected.id) ?? []
+            i.show_photo(mut kit, i.previewing, local, "Refresh the inbox to reload this screenshot.")
+        }
+    }
+    i.dress(mut c, kit)
+}
+
+pub fn Inbox.leave_detail(mut i: Inbox) needs { Host } {
+    i.detail = false
+    i.previewing = 0
+    i.selected = core.Entry.new("", "", 0)
+    i.reader.clear()
+    i.drop_photo()
+}
+
+priv fn Inbox.drop_photo(mut i: Inbox) needs { Host } {
+    if i.photo is .Some(p) { p.free() }
+    i.photo = .None
+    i.photo_note = ""
+}
+
+/// Shows a screenshot that arrived, or says why there is none. True when it was wanted.
+pub fn Inbox.show_photo(mut i: Inbox, mut kit: Kit, request: u32, jpeg: [u8], error: str) -> bool needs { Host } {
+    if request == 0 || request != i.previewing { return false }
+    i.previewing = 0
+    i.drop_photo()
+    // As wide as the panel, which is this much wider than the page.
+    i.photo = kit.pictures.preview(jpeg, i.rect.w - 56, 1090, kit.desk.scale)
+    if i.photo is .None {
+        i.photo_note = if error.is_empty() { "Preview unavailable. Open the idea in Notion." } else { error.clone() }
+    }
+    true
+}
+
+/// Works out the height of the page, first without room for a scrollbar.
+priv fn Inbox.arrange_page(mut i: Inbox, kit: Kit) needs { Host } {
+    for bar in [0i32, BAR] {
+        i.reader.set(kit.fonts, i.selected.body, i.page_rect.w - bar - 18)
+        i.page.fit(i.page_rect.h, 31 + i.reader.height + 6 + (if i.selected.screenshot { i.photo_height() + 10 } else { 0 }))
+        if !i.page.is_needed() { return }
+    }
+}
+
+priv fn Inbox.photo_height(i: Inbox) -> i32 { if i.photo is .Some(p) { p.h } else { 40 } }
+
+/// The corner of the open idea's text in the window.
+pub fn Inbox.text_corner(i: Inbox) -> (i32, i32) { (i.page_rect.x + 9, i.page_rect.y + 31 - i.page.at) }
+
+pub fn Inbox.over_text(i: Inbox, x: i32, y: i32) -> bool {
+    let corner = i.text_corner()
+    let text = Rect { x: corner.0, y: corner.1, w: i.reader.width, h: i.reader.height }
+    text.clip(i.page_view()).contains(x, y)
+}
+
+pub fn Inbox.paint(mut i: Inbox, p: Painter, c: Controls, mut kit: Kit, damage: Rect) needs { Host } {
+    if i.detail { i.paint_detail(p, mut kit, damage) } else { i.paint_list(p, c, mut kit, damage) }
+}
+
+priv fn Inbox.paint_list(mut i: Inbox, p: Painter, c: Controls, mut kit: Kit, damage: Rect) needs { Host } {
+    let rule = i.list_rect.bottom() + 6
+    p.fill(Rect { x: i.list_rect.x, y: rule, w: i.list_rect.w, h: 1 }, RULE)
+    let bottom = i.rect.bottom()
+    let edge = i.rect.right() - 4
+    for id in [Id.External, Id.More] { if c.shown(id) { edge = std.num.min(edge, c.rect(id).x - 6) } }
+    let notice = kit.fonts.wrapped(.Hint, i.notice, edge - i.list_rect.x - 10)
+    p.lines(notice, i.list_rect.x + 8, rule + 7 + (bottom - rule - 7 - notice.h) / 2, 0, false, SOFT)
+    if i.rows.is_empty() {
+        let text = kit.fonts.wrapped(.Hint, i.empty, i.list_rect.w)
+        p.lines(text, i.list_rect.x, i.list_rect.y + (i.list_rect.h - text.h + 1) / 2, i.list_rect.w, true, SOFT)
+        return
+    }
+    if !i.list_rect.overlaps(damage) { return }
+    let view = i.list_view()
+    p.clip(view)
+    let now = core.now_ms()
+    let (from, to) = i.list.rows(ROW, i.rows.len())
+    for row in from..to {
+        let r = Rect { x: view.x, y: view.y + row.to_i32() * ROW - i.list.at, w: view.w, h: ROW }
+        if r.overlaps(damage) { i.paint_row(p, mut kit.fonts, row, r, now) }
+    }
+    p.restore()
+    p.box(i.list.handle(track(i.list_rect)), 4.0, .Some(BAR_COLOR), .None)
+}
+
+const BAR_COLOR: Color = Color { rgb: 0x485463, alpha: 1.0 }
+
+priv fn Inbox.paint_row(mut i: Inbox, p: Painter, mut fonts: Type, row: u64, r: Rect, now: i64) needs { Host } {
+    let at = i.rows[row]
+    if i.labels[at] is .None { i.labels[at] = .Some(label(i.all[at], now)) }
+    if row == i.current { p.fill(r, rgb(0x233b39)) } else if i.hover == .Some(row) { p.fill(r, rgb(0x252e39)) }
+    p.fill(Rect { x: r.x, y: r.bottom() - 1, w: r.w, h: 1 }, RULE)
+    let done = i.all[at].done
+    p.checkbox(r.x + 10, r.y + 20, done)
+    let x = r.x + BOX_SIDE
+    let width = r.w - BOX_SIDE - 9
+    if i.all[at].screenshot {
+        p.glyph(.Screenshot, x, r.y + 8, 17)
+        x += 25
+        width -= 25
+    }
+    let .Some(label) = i.labels[at] else { return }
+    p.text(fonts.elided(.Body, label.title, width), x, r.y + 7 + Face.Body.ascent(), INK)
+    let settled = !i.all[at].page.is_empty() && !i.all[at].syncing
+    p.text(fonts.line(.Small, label.stamp), r.x + BOX_SIDE, r.y + 33 + Face.Small.ascent(), if settled { SOFT } else { AMBER })
+}
+
+/// Rows show one line. The part of a long idea that could never fit is not worth shaping.
+priv fn label(entry: core.Entry, now: i64) -> Label needs { Host } {
+    let start = entry.body[..entry.body.floor_char_boundary(std.num.min(entry.body.len(), 2000))]
+    let title = std.text.join(start.split_whitespace(), " ")
+    Label { title: title[..title.floor_char_boundary(std.num.min(title.len(), 400))].clone(), stamp: core.timestamp(entry, now) }
+}
+
+priv fn Painter.checkbox(p: Painter, x: i32, y: i32, done: bool) needs { Screen } {
+    let mint = rgb(0x85e5c1)
+    p.outline(Rect { x, y, w: 17, h: 17 }, 4.0, 0.0)
+    if done {
+        p.color(mint)
+        Cairo.fill(p.cr)
+        p.outline(Rect { x, y, w: 17, h: 17 }, 4.0, 0.0)
+    }
+    p.color(if done { mint } else { rgb(0x8996a6) })
+    Cairo.line_width(p.cr, 1.5)
+    Cairo.stroke(p.cr)
+    if !done { return }
+    let left = x.to_f64()
+    let top = y.to_f64()
+    p.color(rgb(0x152b24))
+    Cairo.line_width(p.cr, 2.0)
+    Cairo.line_cap(p.cr, 2)
+    path(p.cr, [(left + 4.0, top + 9.0), (left + 7.0, top + 12.0)])
+    path(p.cr, [(left + 7.0, top + 12.0), (left + 13.0, top + 5.0)])
+    Cairo.stroke(p.cr)
+    Cairo.line_cap(p.cr, 0)
+}
+
+priv fn Inbox.paint_detail(mut i: Inbox, p: Painter, mut kit: Kit, damage: Rect) needs { Host } {
+    p.fill(Rect { x: i.page_rect.x, y: i.rect.y, w: i.page_rect.w, h: 1 }, RULE)
+    if !i.page_rect.overlaps(damage) { return }
+    let view = i.page_view()
+    p.clip(view)
+    let (x, y) = i.text_corner()
+    p.text(kit.fonts.elided(.Hint, i.when, view.w - 18), x, y - 28 + Face.Hint.ascent(), SOFT)
+    i.reader.paint(p, x, y, view.clip(damage))
+    if i.selected.screenshot {
+        let top = y + i.reader.height + 10
+        let w = view.w - 18
+        if i.photo is .Some(photo) {
+            p.picture(photo, x + (w - photo.w) / 2, top)
+        } else {
+            let note = kit.fonts.wrapped(.Hint, i.photo_note, w)
+            p.lines(note, x, top + (40 - note.h) / 2, w, true, SOFT)
+        }
+    }
+    p.restore()
+    p.box(i.page.handle(track(i.page_rect)), 4.0, .Some(BAR_COLOR), .None)
+}

@@ -29,6 +29,8 @@ final class Vault {
         return prefs.contains("secret");
     }
 
+    String source() { return prefs.getString("source", ""); }
+
     String url() {
         return connected() ? "https://www.notion.so/" + prefs.getString("database", "").replace("-", "") : "";
     }
@@ -53,6 +55,7 @@ final class Vault {
         if (!prefs.edit().putString("secret", secret).putString("iv", iv).putString("source", inbox.source())
                 .putString("database", inbox.database()).remove("error").remove("paused").commit())
             throw new IOException("Local credential storage failed");
+        Recent.forget();
     }
 
     Notion client() throws GeneralSecurityException, IOException {
@@ -66,5 +69,6 @@ final class Vault {
 
     void disconnect() {
         prefs.edit().remove("secret").remove("iv").remove("error").remove("paused").apply();
+        Recent.forget();
     }
 }

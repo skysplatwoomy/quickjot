@@ -1,0 +1,36 @@
+namespace ui
+
+fn names(items: [Item]) -> str {
+    let out = ""
+    for i in items { if i.enabled { out.push(if out.is_empty() { "" } else { " " }); out.push(i.act.name()) } }
+    out
+}
+
+test "a menu offers what the text allows" {
+    let all = Offers { undo: true, redo: true, selected: true, rest: true, paste: true }
+    assert names(entries(all, true)) == "Undo Redo Cut Copy Paste Delete Select All"
+    assert names(entries(all, false)) == "Copy Select All"
+    assert names(entries(Offers { plain: false, ..all }, true)) == "Undo Redo Paste Delete Select All"
+    assert names(entries(Offers {}, true)) == ""
+}
+
+test "every point of an entry finds it, and the rules between them nothing" {
+    let items = entries(Offers {}, true)
+    for i in 0..items.len() {
+        assert entry_at(items, items[i].y) == .Some(i)
+        assert entry_at(items, items[i].y + ENTRY - 1) == .Some(i)
+        if i > 0 { assert items[i].y >= items[i - 1].y + ENTRY }
+    }
+    assert entry_at(items, items[2].y - 1) == .None
+    assert entry_at(items, 0) == .None
+}
+
+test "the arrows skip what cannot be chosen and go around" {
+    let items = entries(Offers { undo: true, paste: true, rest: true }, true)
+    assert neighbour_entry(items, .None, false) == .Some(0)
+    assert neighbour_entry(items, .Some(0), false) == .Some(4)
+    assert neighbour_entry(items, .Some(6), false) == .Some(0)
+    assert neighbour_entry(items, .None, true) == .Some(6)
+    assert neighbour_entry(items, .Some(4), true) == .Some(0)
+    assert neighbour_entry(entries(Offers {}, true), .Some(3), true) == .None
+}

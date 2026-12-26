@@ -1,0 +1,1 @@
+INPUT(AS_NEEDED(-l:libpangocairo-1.0.so.0))

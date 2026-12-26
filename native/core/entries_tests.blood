@@ -1,0 +1,71 @@
+namespace core
+
+fn entry(id: str, body: str, captured: i64) -> Entry { Entry.new(id.clone(), body.clone(), captured) }
+
+test "merge puts a pending tick over a remote copy over a queued one" {
+    let both = entry("both", "Queued", 5)
+    let remote = entry("both", "Remote", 6)
+    remote.page = "p"
+    let ticked = entry("tick", "Ticked", 9)
+    let change = entry("tick", "Ticked", 9)
+    change.done = true
+    change.syncing = true
+    let items = merge([both, entry("local", "Local", 7)], [remote, ticked, entry("same", "Same", 7)],
+                      [Check { entry: change, blocked: false, error: "" }])
+    // Equal times keep the remote one first, as Python's stable sort does.
+    assert items.map { item => item.id.clone() } == ["tick", "same", "local", "both"]
+    assert items[3].body == "Remote" && items[0].done
+    assert filter(items, "", false, false) == [1, 2, 3] && filter(items, "", false, true) == [0]
+}
+
+test "filter folds case and trims the query" {
+    let items = [entry("a", "Straße nach Köln", 3), entry("b", "STRASSE", 2), entry("c", "İstanbul", 1)]
+    items[1].screenshot = true
+    assert filter(items, "  strasse\u{a0}", false, false) == [0, 1]
+    assert filter(items, "KÖLN", false, false) == [0]
+    assert filter(items, "strasse", true, false) == [1]
+    assert filter(items, "i\u{307}st", false, false) == [2]
+    assert filter(items, "missing", false, false).is_empty()
+}
+
+test "casefold and strip agree with Python on every character" {
+    provide { std.sys.Host } {
+        let command = std.sys.command("/usr/bin/python3")
+        std.sys.arg(mut command, "-c")
+        std.sys.arg(mut command, "import unicodedata, sys\nfor c in map(chr, range(0x110000)):\n    if unicodedata.category(c) not in ('Cn', 'Cs', 'Co') and (c.casefold() != c or c.isspace()): print(ord(c), *map(ord, c.casefold()), 's' if c.isspace() else 'f')")
+        let known: Map<u32, bool> = Map.new()
+        for line in std.sys.Process.run(command)?.stdout.lines() {
+            let words = line.split(" ")
+            let c = std.num.parse_u64(words[0])?.to_u32()
+            known.insert(c, true)
+            let folded = std.bytes.Bytes.new()
+            for i in 1..words.len() - 1 { let _ = folded.push_scalar(std.num.parse_u64(words[i])?.to_u32()) }
+            let text = std.bytes.Bytes.new()
+            let _ = text.push_scalar(c)
+            assert casefold(text.to_str()?) == folded.to_str()?
+            assert is_space(c) == (words[words.len() - 1] == "s")
+        }
+        assert known.len() > 1500
+        // Nothing else may fold or count as space, apart from characters newer than this Python.
+        let extra: u64 = 0
+        for c in 0u32..0x3000u32 {
+            if known.contains(c) { continue }
+            let text = std.bytes.Bytes.new()
+            let _ = text.push_scalar(c)
+            if is_space(c) || casefold(text.to_str()?) != text.to_str()? { extra += 1 }
+        }
+        assert extra < 5
+    }
+}
+
+test "strip and scalars" {
+    assert strip("\u{2003} a b\u{1f}\n") == "a b" && strip(" \t ") == "" && strip("") == "" && strip("é") == "é"
+    assert scalars("a😀é") == 3
+}
+
+test "an entry links to its page" {
+    let item = entry("a", "b", 0)
+    assert item.url() == ""
+    item.page = "0f054836-0dee-4f35-b200-a6e1e16ed00d"
+    assert item.url() == "https://www.notion.so/0f0548360dee4f35b200a6e1e16ed00d"
+}

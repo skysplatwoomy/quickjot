@@ -1,0 +1,183 @@
+namespace ui
+
+/// The X Input Extension, for the fine steps of touchpads and smooth wheels. The core protocol only knows whole
+/// notches. The library is loaded once the window is up, and without it everything works in notches.
+pub extern service Xi {
+    @indirect fn version(f: u64, d: u64, mut major: Int, mut minor: Int) -> i32;
+    @indirect fn select(f: u64, d: u64, window: u64, @ptr masks: [Wanted], count: i32) -> i32;
+    @indirect fn devices(f: u64, d: u64, device: i32, mut count: Int) -> u64;
+    @indirect fn let_go(f: u64, d: u64, device: i32, time: u64) -> i32;
+    @indirect fn free_devices(f: u64, list: u64);
+}
+
+/// XIEventMask.
+@repr(C) @derive(Copy)
+pub struct Wanted { device: i32, length: i32, mask: u64 }
+
+pub struct Pointer {
+    /// The extension's number, or 0 without it.
+    priv extension: i32 = 0
+    priv select: u64 = 0
+    priv devices: u64 = 0
+    priv let_go: u64 = 0
+    priv free_devices: u64 = 0
+    priv windows: Vec<u64> = []
+    /// The devices whose axes were looked up.
+    priv known: Vec<i32> = []
+    priv axes: Vec<Axis> = []
+}
+
+/// A vertical scroll axis. Its position only ever adds up, so what counts is how far it is from the last one.
+@derive(Copy)
+struct Axis { device: i32, number: i32, notch: f64, last: f64 }
+
+pub fn Pointer.open(mut p: Pointer, desk: Desk) needs { Host } {
+    let library = C.dlopen(c"libXi.so.6", 2)
+    if library == 0 { return }
+    let version = C.dlsym(library, c"XIQueryVersion")
+    p.select = C.dlsym(library, c"XISelectEvents")
+    p.devices = C.dlsym(library, c"XIQueryDevice")
+    p.let_go = C.dlsym(library, c"XIUngrabDevice")
+    p.free_devices = C.dlsym(library, c"XIFreeDeviceInfo")
+    let extension = Int {}
+    let event = Int {}
+    let error = Int {}
+    if version == 0 || p.select == 0 || p.devices == 0 || p.let_go == 0 || p.free_devices == 0
+        || X.extension(desk.d, c"XInputExtension", mut extension, mut event, mut error) == 0 { return }
+    let major = Int { value: 2 }
+    let minor = Int { value: 1 }
+    let status = Xi.version(version, desk.d, mut major, mut minor)
+    if status == 0 && (major.value, minor.value) >= (2, 1) { p.extension = extension.value }
+}
+
+/// Has presses, releases and moves in a window reported with their fine steps, in place of the core events.
+pub fn Pointer.watch(mut p: Pointer, desk: Desk, window: u64) needs { Host } {
+    if p.extension == 0 || window == 0 || p.windows.contains(window) { return }
+    p.windows.push(window)
+    // For every master device. The letter's bits 4, 5 and 6 are the numbers of the three events.
+    let _ = Xi.select(p.select, desk.d, window, [Wanted { device: 1, length: 1, mask: c"p".as_ptr() }], 1)
+    p.measure(desk)
+}
+
+/// Reads where every scroll axis is. While the pointer was elsewhere they moved without us.
+pub fn Pointer.measure(mut p: Pointer, desk: Desk) needs { Host } {
+    if p.extension == 0 { return }
+    p.known.clear()
+    p.axes.clear()
+    let count = Int {}
+    let list = Xi.devices(p.devices, desk.d, 0, mut count)
+    if list == 0 { return }
+    for i in 0..count.value.to_u64() {
+        // XIDeviceInfo: the number, the name, the use and master, on and the class count, the classes.
+        let device: [u64; 5] = [0; 5]
+        C.copy_words(mut device, list + i * 40, std.ffi.CSize.from_u64(40))
+        let id = low(device[0])
+        p.known.push(id)
+        let many = device[3] >> 32
+        let classes = Vec.filled(many, 0u64)
+        C.copy_words(mut classes, device[4], std.ffi.CSize.from_u64(many * 8))
+        let from = p.axes.len()
+        for class in classes {
+            // XIScrollClassInfo: the type and source, the axis and direction, the size of a notch.
+            let scroll: [u64; 3] = [0; 3]
+            C.copy_words(mut scroll, class, std.ffi.CSize.from_u64(24))
+            let notch = std.f64.from_bits(scroll[2])
+            if low(scroll[0]) == 3 && scroll[1] >> 32 == 1 && notch != 0.0 {
+                p.axes.push(Axis { device: id, number: low(scroll[1]), notch, last: 0.0 })
+            }
+        }
+        for class in classes {
+            let kind: [u64; 1] = [0]
+            C.copy_words(mut kind, class, std.ffi.CSize.from_u64(8))
+            if low(kind[0]) != 2 { continue }
+            // XIValuatorClassInfo: the type and source, the axis, its label, its range and its position.
+            let axis: [u64; 6] = [0; 6]
+            C.copy_words(mut axis, class, std.ffi.CSize.from_u64(48))
+            for at in from..p.axes.len() {
+                if p.axes[at].number == low(axis[1]) { p.axes[at].last = std.f64.from_bits(axis[5]) }
+            }
+        }
+    }
+    Xi.free_devices(p.free_devices, list)
+}
+
+priv fn low(word: u64) -> i32 { (word & 0xffff_ffff).to_u32().to_i32() }
+
+/// The core event that says the same as an event of the extension, and how many notches it scrolled down. Nothing for
+/// events of other kinds, and for the whole notches that the server makes up next to the fine steps.
+pub fn Pointer.translate(mut p: Pointer, desk: Desk, mut event: Event) -> Option<(Event, f64)> needs { Host } {
+    if p.extension == 0 || event.int(32) != p.extension || X.event_data(desk.d, mut event) == 0 { return .None }
+    // XIDeviceEvent. The words are named where they are used.
+    let e: [u64; 23] = [0; 23]
+    C.copy_words(mut e, event.words[6], std.ffi.CSize.from_u64(184))
+    let kind = (e[4] >> 32).to_i32()
+    let detail = low(e[7])
+    let made_up = low(e[15]) & 0x1_0000 != 0
+    let notches = 0.0
+    if kind == MOTION {
+        let mask = c_bytes(e[19], low(e[18]).to_u64())
+        notches = p.scrolled(desk, (e[6] >> 32).to_i32(), mask, e[20])
+    }
+    X.free_event_data(desk.d, mut event)
+    if made_up && detail >= 4 && detail <= 7 { return .None }
+    if kind == BUTTON_PRESS && detail == 3 {
+        // The server holds the pointer for us until the button is up, in a way that keeps a menu from taking it.
+        let _ = Xi.let_go(p.let_go, desk.d, low(e[6]), 0)
+    }
+    let plain = Event.empty()
+    plain.set_int(0, kind)
+    plain.words[4] = e[9]
+    plain.words[5] = e[8]
+    plain.words[7] = e[5]
+    plain.set_int(64, whole(e[13]))
+    plain.set_int(68, whole(e[14]))
+    plain.set_int(72, whole(e[11]))
+    plain.set_int(76, whole(e[12]))
+    // The modifiers in effect.
+    plain.set_int(80, (e[22] >> 32).to_i32())
+    plain.set_int(84, detail)
+    .Some((plain, notches))
+}
+
+/// A move of the pointer, seen before its turn.
+pub fn Pointer.is_motion(p: Pointer, event: Event) -> bool {
+    p.extension != 0 && event.kind() == GENERIC && event.int(32) == p.extension && event.int(36) == MOTION
+}
+
+priv fn whole(bits: u64) -> i32 { std.f64.from_bits(bits).floor().to_i32() }
+
+/// Moves the axes that an event reports. `values` has one number for each bit of the mask.
+priv fn Pointer.scrolled(mut p: Pointer, desk: Desk, device: i32, mask: [u8], values: u64) -> f64 needs { Host } {
+    if !p.known.contains(device) {
+        // Plugged in since. Its first step is lost.
+        p.measure(desk)
+        if !p.known.contains(device) { p.known.push(device) }
+        return 0.0
+    }
+    let notches = 0.0
+    for at in 0..p.axes.len() {
+        if p.axes[at].device != device { continue }
+        let .Some(place) = place_of(mask, p.axes[at].number.to_u64()) else { continue }
+        let value: [u64; 1] = [0]
+        C.copy_words(mut value, values + place * 8, std.ffi.CSize.from_u64(8))
+        notches += p.axes[at].advance(std.f64.from_bits(value[0]))
+    }
+    notches
+}
+
+/// Takes a new position and tells how many notches it is from the last one.
+fn Axis.advance(mut a: Axis, to: f64) -> f64 {
+    let by = (to - a.last) / a.notch
+    a.last = to
+    by
+}
+
+/// Which of the values sent belongs to an axis: there is one for each set bit before it.
+fn place_of(mask: [u8], axis: u64) -> Option<u64> {
+    if !has_bit(mask, axis) { return .None }
+    let place: u64 = 0
+    for i in 0..axis { if has_bit(mask, i) { place += 1 } }
+    .Some(place)
+}
+
+priv fn has_bit(mask: [u8], at: u64) -> bool { at / 8 < mask.len() && mask[at / 8].to_u64() >> (at % 8) & 1 != 0 }

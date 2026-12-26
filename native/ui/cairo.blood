@@ -1,0 +1,195 @@
+namespace ui
+
+/// Cairo. Contexts and surfaces are plain addresses.
+pub extern service Cairo {
+    fn image(format: i32, w: i32, h: i32) -> u64 = "cairo_image_surface_create";
+    fn image_over(data: u64, format: i32, w: i32, h: i32, stride: i32) -> u64 = "cairo_image_surface_create_for_data";
+    fn data(surface: u64) -> u64 = "cairo_image_surface_get_data";
+    fn stride(surface: u64) -> i32 = "cairo_image_surface_get_stride";
+    fn image_width(surface: u64) -> i32 = "cairo_image_surface_get_width";
+    fn image_height(surface: u64) -> i32 = "cairo_image_surface_get_height";
+    fn finish_writes(surface: u64) = "cairo_surface_flush";
+    fn wrote(surface: u64) = "cairo_surface_mark_dirty";
+    fn free_surface(surface: u64) = "cairo_surface_destroy";
+    fn create(surface: u64) -> u64 = "cairo_create";
+    fn free(cr: u64) = "cairo_destroy";
+    fn save(cr: u64) = "cairo_save";
+    fn restore(cr: u64) = "cairo_restore";
+    fn reset_clip(cr: u64) = "cairo_reset_clip";
+    fn translate(cr: u64, x: f64, y: f64) = "cairo_translate";
+    fn scale(cr: u64, x: f64, y: f64) = "cairo_scale";
+    fn operator(cr: u64, op: i32) = "cairo_set_operator";
+    fn color(cr: u64, r: f64, g: f64, b: f64, a: f64) = "cairo_set_source_rgba";
+    fn source(cr: u64, surface: u64, x: f64, y: f64) = "cairo_set_source_surface";
+    fn mask(cr: u64, surface: u64, x: f64, y: f64) = "cairo_mask_surface";
+    fn move_to(cr: u64, x: f64, y: f64) = "cairo_move_to";
+    fn line_to(cr: u64, x: f64, y: f64) = "cairo_line_to";
+    fn curve_to(cr: u64, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) = "cairo_curve_to";
+    fn arc(cr: u64, x: f64, y: f64, radius: f64, from: f64, to: f64) = "cairo_arc";
+    fn rectangle(cr: u64, x: f64, y: f64, w: f64, h: f64) = "cairo_rectangle";
+    fn new_path(cr: u64) = "cairo_new_path";
+    fn new_sub_path(cr: u64) = "cairo_new_sub_path";
+    fn close_path(cr: u64) = "cairo_close_path";
+    fn fill(cr: u64) = "cairo_fill";
+    fn stroke(cr: u64) = "cairo_stroke";
+    fn clip(cr: u64) = "cairo_clip";
+    fn paint(cr: u64) = "cairo_paint";
+    fn line_width(cr: u64, w: f64) = "cairo_set_line_width";
+    fn line_cap(cr: u64, cap: i32) = "cairo_set_line_cap";
+    fn line_join(cr: u64, join: i32) = "cairo_set_line_join";
+    fn filter(pattern: u64, filter: i32) = "cairo_pattern_set_filter";
+    fn current_source(cr: u64) -> u64 = "cairo_get_source";
+    fn font_options() -> u64 = "cairo_font_options_create";
+    fn free_font_options(options: u64) = "cairo_font_options_destroy";
+    fn font_antialias(options: u64, kind: i32) = "cairo_font_options_set_antialias";
+    fn font_subpixels(options: u64, order: i32) = "cairo_font_options_set_subpixel_order";
+    fn font_hinting(options: u64, style: i32) = "cairo_font_options_set_hint_style";
+    fn font_metrics(options: u64, on: i32) = "cairo_font_options_set_hint_metrics";
+}
+
+/// Pango, which shapes and lays out all text. Positions in and out are 1024ths of a unit.
+pub extern service Pango {
+    fn font_map() -> u64 = "pango_cairo_font_map_get_default";
+    fn context(map: u64) -> u64 = "pango_font_map_create_context";
+    fn font_options(context: u64, options: u64) = "pango_cairo_context_set_font_options";
+    fn round_positions(context: u64, on: i32) = "pango_context_set_round_glyph_positions";
+    fn update(cr: u64, context: u64) = "pango_cairo_update_context";
+    fn describe() -> u64 = "pango_font_description_new";
+    fn family(font: u64, name: std.ffi.CStr) = "pango_font_description_set_family_static";
+    fn size(font: u64, units: f64) = "pango_font_description_set_absolute_size";
+    fn weight(font: u64, weight: i32) = "pango_font_description_set_weight";
+    fn metrics(context: u64, font: u64, language: u64) -> u64 = "pango_context_get_metrics";
+    fn free_metrics(metrics: u64) = "pango_font_metrics_unref";
+    fn ascent(metrics: u64) -> i32 = "pango_font_metrics_get_ascent";
+    fn descent(metrics: u64) -> i32 = "pango_font_metrics_get_descent";
+    fn layout(context: u64) -> u64 = "pango_layout_new";
+    fn free(object: u64) = "g_object_unref";
+    fn set_font(layout: u64, font: u64) = "pango_layout_set_font_description";
+    fn set_text(layout: u64, @ptr text: [u8], bytes: i32) = "pango_layout_set_text";
+    fn set_width(layout: u64, width: i32) = "pango_layout_set_width";
+    fn set_wrap(layout: u64, mode: i32) = "pango_layout_set_wrap";
+    fn set_ellipsize(layout: u64, mode: i32) = "pango_layout_set_ellipsize";
+    fn set_single(layout: u64, on: i32) = "pango_layout_set_single_paragraph_mode";
+    fn direction(@ptr text: [u8], bytes: i32) -> i32 = "pango_find_base_dir";
+    fn set_auto_direction(layout: u64, on: i32) = "pango_layout_set_auto_dir";
+    fn set_attributes(layout: u64, list: u64) = "pango_layout_set_attributes";
+    fn extents(layout: u64, mut width: Int, mut height: Int) = "pango_layout_get_size";
+    fn lines(layout: u64) -> i32 = "pango_layout_get_line_count";
+    fn line(layout: u64, index: i32) -> u64 = "pango_layout_get_line_readonly";
+    fn baseline(layout: u64) -> i32 = "pango_layout_get_baseline";
+    fn show_line(cr: u64, line: u64) = "pango_cairo_show_layout_line";
+    fn line_extents(line: u64, ink: u64, mut logical: Extents) = "pango_layout_line_get_extents";
+    fn line_at_x(line: u64, x: i32, mut index: Int, mut trailing: Int) -> i32 = "pango_layout_line_x_to_index";
+    fn line_x_at(line: u64, index: i32, trailing: i32, mut x: Int) = "pango_layout_line_index_to_x";
+    fn line_ranges(line: u64, from: i32, to: i32, mut ranges: Word, mut count: Int) = "pango_layout_line_get_x_ranges";
+    fn line_start(line: u64) -> i32 = "pango_layout_line_get_start_index";
+    fn line_length(line: u64) -> i32 = "pango_layout_line_get_length";
+    fn breaks(layout: u64, mut count: Int) -> u64 = "pango_layout_get_log_attrs_readonly";
+    fn rows(layout: u64) -> u64 = "pango_layout_get_iter";
+    fn free_rows(iter: u64) = "pango_layout_iter_free";
+    fn next_row(iter: u64) -> i32 = "pango_layout_iter_next_line";
+    fn row_line(iter: u64) -> u64 = "pango_layout_iter_get_line_readonly";
+    fn row_baseline(iter: u64) -> i32 = "pango_layout_iter_get_baseline";
+    fn row_extents(iter: u64, ink: u64, mut logical: Extents) = "pango_layout_iter_get_line_extents";
+    fn row_index(iter: u64) -> i32 = "pango_layout_iter_get_index";
+    fn attributes() -> u64 = "pango_attr_list_new";
+    fn add_attribute(list: u64, attribute: u64) = "pango_attr_list_insert";
+    fn hyphens(on: i32) -> u64 = "pango_attr_insert_hyphens_new";
+    fn free_ranges(memory: u64) = "g_free";
+}
+
+/// PangoRectangle.
+@repr(C) @derive(Copy)
+pub struct Extents { pub x: i32 = 0, pub y: i32 = 0, pub w: i32 = 0, pub h: i32 = 0 }
+
+pub const PANGO_SCALE: f64 = 1024.0
+
+/// A colour as the design writes it, 0xrrggbb.
+@derive(Copy, Eq)
+pub struct Color { pub rgb: u32, pub alpha: f64 = 1.0 }
+
+pub fn rgb(value: u32) -> Color { Color { rgb: value } }
+
+/// Whole design pixels, before the display's scale.
+@derive(Copy, Eq)
+pub struct Rect { pub x: i32 = 0, pub y: i32 = 0, pub w: i32 = 0, pub h: i32 = 0 }
+
+pub fn Rect.right(r: Rect) -> i32 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> i32 { r.y + r.h }
+pub fn Rect.is_empty(r: Rect) -> bool { r.w <= 0 || r.h <= 0 }
+pub fn Rect.contains(r: Rect, x: i32, y: i32) -> bool { x >= r.x && x < r.right() && y >= r.y && y < r.bottom() }
+pub fn Rect.inset(r: Rect, by: i32) -> Rect { Rect { x: r.x + by, y: r.y + by, w: r.w - by * 2, h: r.h - by * 2 } }
+pub fn Rect.overlaps(a: Rect, b: Rect) -> bool { a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom() }
+
+/// The smallest rectangle around both. An empty one adds nothing.
+pub fn Rect.union(a: Rect, b: Rect) -> Rect {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    Rect { x, y, w: std.num.max(a.right(), b.right()) - x, h: std.num.max(a.bottom(), b.bottom()) - y }
+}
+
+pub fn Rect.clip(a: Rect, b: Rect) -> Rect {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    let w = std.num.min(a.right(), b.right()) - x
+    let h = std.num.min(a.bottom(), b.bottom()) - y
+    if w <= 0 || h <= 0 { Rect {} } else { Rect { x, y, w, h } }
+}
+
+/// Draws in design pixels on one cairo context.
+@derive(Copy)
+pub struct Painter { pub cr: u64 }
+
+priv fn channel(c: Color, shift: u32) -> f64 { ((c.rgb >> shift) & 255).to_f64() / 255.0 }
+
+pub fn Painter.color(p: Painter, c: Color) needs { Cairo } {
+    Cairo.color(p.cr, channel(c, 16), channel(c, 8), channel(c, 0), c.alpha)
+}
+
+pub fn Painter.fill(p: Painter, r: Rect, c: Color) needs { Cairo } {
+    p.color(c)
+    Cairo.rectangle(p.cr, r.x.to_f64(), r.y.to_f64(), r.w.to_f64(), r.h.to_f64())
+    Cairo.fill(p.cr)
+}
+
+/// A rounded rectangle path, moved in from the edge of `r` by `inset`.
+pub fn Painter.outline(p: Painter, r: Rect, radius: f64, inset: f64) needs { Cairo } {
+    let left = r.x.to_f64() + inset
+    let top = r.y.to_f64() + inset
+    let right = r.right().to_f64() - inset
+    let bottom = r.bottom().to_f64() - inset
+    let turn = 1.5707963267948966
+    Cairo.new_sub_path(p.cr)
+    Cairo.arc(p.cr, right - radius, top + radius, radius, - turn, 0.0)
+    Cairo.arc(p.cr, right - radius, bottom - radius, radius, 0.0, turn)
+    Cairo.arc(p.cr, left + radius, bottom - radius, radius, turn, turn * 2.0)
+    Cairo.arc(p.cr, left + radius, top + radius, radius, turn * 2.0, turn * 3.0)
+    Cairo.close_path(p.cr)
+}
+
+/// A filled box with a one pixel border inside its edge, the way a Qt style sheet draws one. Nothing if it is empty.
+pub fn Painter.box(p: Painter, r: Rect, radius: f64, fill: Option<Color>, border: Option<Color>) needs { Cairo } {
+    if r.is_empty() { return }
+    if fill is .Some(c) {
+        p.color(c)
+        p.outline(r, radius, 0.0)
+        Cairo.fill(p.cr)
+    }
+    if border is .Some(c) {
+        p.color(c)
+        Cairo.line_width(p.cr, 1.0)
+        p.outline(r, radius - 0.5, 0.5)
+        Cairo.stroke(p.cr)
+    }
+}
+
+/// Keeps everything drawn until `restore` inside `r`.
+pub fn Painter.clip(p: Painter, r: Rect) needs { Cairo } {
+    Cairo.save(p.cr)
+    Cairo.rectangle(p.cr, r.x.to_f64(), r.y.to_f64(), r.w.to_f64(), r.h.to_f64())
+    Cairo.clip(p.cr)
+}
+
+pub fn Painter.restore(p: Painter) needs { Cairo } { Cairo.restore(p.cr) }

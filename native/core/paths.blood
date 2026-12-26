@@ -1,0 +1,93 @@
+namespace core
+
+fn env(name: std.ffi.CStr) -> str needs { Posix } {
+    if Posix.getenv(name) is .Some(value) { value.to_str() ?? "" } else { "" }
+}
+
+/// $XDG_RUNTIME_DIR, or the directory Qt falls back to without one. It has to be private to this user:
+/// anyone who can write there could impersonate the resident.
+fn runtime_dir() -> Option<str> needs { Posix } {
+    let dir = env(c"XDG_RUNTIME_DIR")
+    let made = dir.is_empty()
+    if made {
+        let temp = env(c"TMPDIR")
+        dir = "${if temp.is_empty() { "/tmp" } else { temp }}/runtime-${user()}"
+    }
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(dir) ?? c""
+        if made { let _ = Posix.mkdir(path, 0o700) }
+        let stat = Stat { words: [0; 18] }
+        if Posix.lstat(path, mut stat) != 0 { return .None }
+        let mode = stat.words[3].to_u32()
+        let owner = (stat.words[3] >> 32).to_u32()
+        if mode & 0o170000 != 0o040000 || owner != Posix.getuid() { return .None }
+        if mode & 0o777 != 0o700 && Posix.chmod(path, 0o700) != 0 { return .None }
+    }
+    .Some(dir)
+}
+
+fn user() -> str needs { Posix } {
+    let entry = Posix.getpwuid(Posix.getuid())
+    if entry == 0 { return "" }
+    // pw_name is the first field.
+    let name: [u8; 8] = [0; 8]
+    let _ = Posix.copy(mut name, entry, std.ffi.CSize.from_u64(8))
+    if Posix.text(std.bytes.load_u64_le(name, 0)) is .Some(text) { text.to_str() ?? "" } else { "" }
+}
+
+/// Where the queue lives. Made private, like its parents, when it does not exist yet.
+pub fn data_dir() -> str needs { Posix } {
+    let base = env(c"XDG_DATA_HOME")
+    let dir = if base.is_empty() { "${env(c"HOME")}/.local/share/quickjot" } else { "$base/quickjot" }
+    provide { std.mem.Arena } {
+        for i in 1..dir.len() + 1 {
+            if i == dir.len() || dir.byte(i) == '/' {
+                let _ = Posix.mkdir(std.ffi.CStr.from_str(dir[..i]) ?? c"", 0o700)
+            }
+        }
+    }
+    dir
+}
+
+/// The path of this program, with symbolic links resolved.
+fn self_path() -> str needs { Posix } {
+    let link: [u8; 4096] = [0; 4096]
+    let size = Posix.readlink(c"/proc/self/exe", mut link)
+    if size <= 0 { "" } else { std.text.from_utf8_lossy(link[..size.to_u64()]) }
+}
+
+fn self_name() -> str needs { Posix } {
+    let path = self_path()
+    path[(std.bytes.rfind_byte(path, '/') ?? 0) + 1..].clone()
+}
+
+/// The directory with this program, `launch` and the `quickjot` Python package.
+pub fn app_dir() -> str needs { Posix } {
+    let path = self_path()
+    path[..std.bytes.rfind_byte(path, '/') ?? 0].clone()
+}
+
+/// "Super + Space" as the installer registered it, or "".
+pub fn hotkey(app: str) -> str needs { Posix, std.sys.Fs } {
+    let name = if std.text.ascii_lower_str(env(c"XDG_CURRENT_DESKTOP")).contains("cinnamon") { "cinnamon" } else { "xfce" }
+    (std.sys.Fs.read_text("$app/$name.shortcut") ?? "").trim()
+}
+
+/// Replaces this process with `name` from the same directory. Returns only if it cannot run.
+pub fn exec(name: str, args: Vec<str>) needs { Posix } {
+    let dir = app_dir()
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str("$dir/$name") ?? c""
+        let argv: Vec<u64> = [path.as_ptr()]
+        for arg in args { argv.push((std.ffi.CStr.from_str(arg) ?? c"").as_ptr()) }
+        argv.push(0)
+        let _ = Posix.execv(path, argv)
+    }
+}
+
+/// Replaces this process with the Qt client. Close the listener first. Returns only if it cannot run.
+pub fn fallback(action: Action) needs { Posix } {
+    let args: Vec<str> = []
+    if !(action is .Show) { args.push("--${action.name()}") }
+    exec("launch", args)
+}

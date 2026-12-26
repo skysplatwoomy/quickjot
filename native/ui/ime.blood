@@ -1,0 +1,287 @@
+namespace ui
+
+/// Input methods through XIM: IBus and Fcitx when they run, otherwise Xlib's own dead keys and compose sequences.
+pub struct Ime {
+    priv im: u64
+    /// Xlib's own, because the program that XMODIFIERS names was not running.
+    priv makeshift: bool
+    priv style: u64
+    /// One input context for each window.
+    priv contexts: Vec<Context>
+    /// The callbacks' `Composing`, in the host's box table.
+    priv state: u64
+    priv spot: Spot
+}
+
+@derive(Copy)
+priv struct Context { window: u64, ic: u64 }
+
+/// What an input method is composing. Its callbacks write it, in the middle of filtering an event.
+pub struct Composing {
+    pub text: str = ""
+    /// Characters before the caret.
+    pub caret: u64 = 0
+    pub changed: bool = false
+    /// The input method went away.
+    priv lost: bool = false
+}
+
+const PREEDIT_CALLBACKS: u64 = 0x2
+const PREEDIT_NOTHING: u64 = 0x8
+const PREEDIT_NONE: u64 = 0x10
+const STATUS_NOTHING: u64 = 0x400
+const STATUS_NONE: u64 = 0x800
+
+pub fn Ime.new() -> Ime {
+    Ime { im: 0, makeshift: false, style: 0, contexts: [], state: std.hot.box_new(Composing {}), spot: Spot { x: 0, y: 0 } }
+}
+
+/// Connects to the input method. It takes a few round trips, so call it after the window is on screen. The locale
+/// has to be set.
+pub fn Ime.open(mut ime: Ime, desk: Desk) needs { Screen } {
+    if ime.im != 0 && !ime.makeshift { return }
+    let _ = X.im_modifiers(c"")
+    let im = X.open_im(desk.d, 0, 0, 0)
+    if im == 0 {
+        if ime.im != 0 { return }
+        // The program may still be starting. Until the next look, dead keys and compose work without it.
+        ime.makeshift = true
+        let _ = X.im_modifiers(c"@im=none")
+        im = X.open_im(desk.d, 0, 0, 0)
+        if im == 0 { return }
+    } else {
+        if ime.im != 0 {
+            for c in ime.contexts { X.destroy_ic(c.ic) }
+            ime.contexts.clear()
+            X.close_im(ime.im)
+        }
+        ime.makeshift = false
+    }
+    ime.im = im
+    X.im_lost(ime.im, c"destroyCallback", ImCallback { data: ime.state, call: X.im_is_lost().raw() }, 0)
+    ime.style = ime.choose_style()
+}
+
+/// The best style that the input method and this client both know. Composing inside the text beats a separate box.
+priv fn Ime.choose_style(ime: Ime) -> u64 needs { Screen } {
+    let list = Word {}
+    let _ = X.im_styles(ime.im, c"queryInputStyle", mut list, 0)
+    if list.value == 0 { return 0 }
+    let head: [u64; 2] = [0, 0]
+    C.copy_words(mut head, list.value, std.ffi.CSize.from_u64(16))
+    let known = Vec.filled(head[0] & 0xffff, 0u64)
+    let bytes = known.len() * 8
+    C.copy_words(mut known, head[1], std.ffi.CSize.from_u64(bytes))
+    X.free(list.value)
+    let wanted = [
+        PREEDIT_CALLBACKS | STATUS_NOTHING, PREEDIT_CALLBACKS | STATUS_NONE, PREEDIT_NOTHING | STATUS_NOTHING,
+        PREEDIT_NONE | STATUS_NONE,
+    ]
+    for style in wanted { if known.contains(style) { return style } }
+    0
+}
+
+/// The window has the keyboard: keys now go through its input context.
+pub fn Ime.enter(mut ime: Ime, desk: Desk, window: u64) needs { Screen } {
+    let _ = ime.check()
+    ime.open(desk)
+    let ic = ime.context(window)
+    if ic == 0 && ime.style != 0 {
+        ic = ime.create(window)
+        if ic == 0 { return }
+        ime.contexts.push(Context { window, ic })
+    }
+    if ic != 0 { X.focus_ic(ic) }
+}
+
+/// The window lost the keyboard. Anything half composed is dropped.
+pub fn Ime.leave(mut ime: Ime, window: u64) needs { Screen } {
+    let _ = ime.check()
+    let ic = ime.context(window)
+    if ic == 0 { return }
+    let rest = X.reset_ic(ic)
+    if rest != 0 { X.free(rest) }
+    X.unfocus_ic(ic)
+    std.hot.with_box_mut<Composing, ()>(ime.state) { mut c =>
+        c.text = ""
+        c.caret = 0
+        c.changed = true
+    }
+}
+
+priv fn Ime.context(ime: Ime, window: u64) -> u64 {
+    for c in ime.contexts { if c.window == window { return c.ic } }
+    0
+}
+
+priv fn Ime.create(ime: Ime, window: u64) -> u64 needs { Screen } {
+    let list: u64 = 0
+    if ime.style & PREEDIT_CALLBACKS != 0 {
+        list = X.preedit_list(
+            0, c"spotLocation", ime.spot,
+            c"preeditStartCallback", ImCallback { data: ime.state, call: X.preedit_start().raw() },
+            c"preeditDoneCallback", ImCallback { data: ime.state, call: X.preedit_done().raw() },
+            c"preeditDrawCallback", ImCallback { data: ime.state, call: X.preedit_draw().raw() },
+            c"preeditCaretCallback", ImCallback { data: ime.state, call: X.preedit_caret().raw() }, 0,
+        )
+    }
+    let name: Option<std.ffi.CStr> = if list != 0 { .Some(c"preeditAttributes") } else { .None }
+    let ic = X.create_ic(ime.im, c"inputStyle", ime.style, c"clientWindow", window, c"focusWindow", window, name, list, 0)
+    if list != 0 { X.free(list) }
+    ic
+}
+
+/// Forgets an input method that quit, and says so. Its contexts went with it.
+pub fn Ime.check(mut ime: Ime) -> bool {
+    let lost = std.hot.with_box_mut<Composing, bool>(ime.state) { mut c =>
+        let lost = c.lost
+        c.lost = false
+        lost
+    }
+    if lost {
+        ime.im = 0
+        ime.contexts.clear()
+    }
+    lost
+}
+
+/// Tells the input method where the caret is, for its list of candidates. Device pixels in the window.
+pub fn Ime.place(mut ime: Ime, window: u64, x: i32, baseline: i32) needs { Screen } {
+    let spot = Spot { x: x.to_i16(), y: baseline.to_i16() }
+    if spot.x == ime.spot.x && spot.y == ime.spot.y { return }
+    let _ = ime.check()
+    ime.spot = spot
+    let ic = ime.context(window)
+    if ic == 0 || ime.style & PREEDIT_CALLBACKS == 0 { return }
+    let list = X.spot_list(0, c"spotLocation", ime.spot, 0)
+    let _ = X.set_ic(ic, c"preeditAttributes", list, 0)
+    X.free(list)
+}
+
+/// What is being composed, if that changed since the last call.
+pub fn Ime.composed(ime: Ime) -> Option<(str, u64)> {
+    std.hot.with_box_mut<Composing, Option<(str, u64)>>(ime.state) { mut c =>
+        if !c.changed { return .None }
+        c.changed = false
+        let at: u64 = 0
+        for _ in 0..c.caret { at = next_char(c.text, at) }
+        .Some((c.text.clone(), at))
+    }
+}
+
+priv fn next_char(text: str, at: u64) -> u64 {
+    if at >= text.len() { return text.len() }
+    let to = at + 1
+    while to < text.len() && !text.is_char_boundary(to) { to += 1 }
+    to
+}
+
+/// Works out what a key press means. An input method commits finished text with key code 0.
+pub fn Ime.read(ime: Ime, desk: Desk, mut event: Event, repeat: bool) -> Key needs { Screen } {
+    let sym = Word {}
+    let buffer = Vec.filled(256, 0u8)
+    let ic = ime.context(event.window())
+    let text = ""
+    if ic != 0 {
+        let status = Int {}
+        let got = X.lookup_text(ic, mut event, mut buffer, 256, mut sym, mut status)
+        if status.value == -1 {
+            // Too long for the buffer. `got` is how much it takes.
+            buffer = Vec.filled(got.to_u64(), 0u8)
+            got = X.lookup_text(ic, mut event, mut buffer, got, mut sym, mut status)
+        }
+        if status.value == 2 || status.value == 4 { text = std.text.from_utf8_lossy(buffer[..got.to_u64()]) }
+        if status.value == 2 { sym.value = 0 }
+    } else {
+        let got = X.lookup(mut event, mut buffer, 256, mut sym, 0)
+        if sym.value >= 0x100_0000 && sym.value <= 0x110_ffff {
+            text.push_scalar((sym.value - 0x100_0000).to_u32())
+        } else {
+            for b in buffer[..got.to_u64()] { text.push_scalar(b.to_u32()) }
+        }
+    }
+    Key {
+        sym: plain_keysym(sym.value), latin: latin(desk, event, sym.value), state: event.state(), text: move text, repeat,
+    }
+}
+
+/// The letter a shortcut means. In a Cyrillic or Greek layout that is the letter another layout has on the same key.
+priv fn latin(desk: Desk, event: Event, sym: u64) -> u64 needs { Screen } {
+    let base = X.keysym(desk.d, event.detail(), (event.state() >> 13 & 3).to_i32(), 0)
+    if base > 0x20 && base < 0x7f { return lower(base) }
+    if sym > 0x20 && sym < 0x7f { return lower(sym) }
+    for group in 0i32..4 {
+        let other = X.keysym(desk.d, event.detail(), group, 0)
+        if other > 0x20 && other < 0x7f { return lower(other) }
+    }
+    // No Latin layout at all: go by where the key is on an American keyboard.
+    for (first, row) in [(24u32, "qwertyuiop"), (38, "asdfghjkl"), (52, "zxcvbnm,")] {
+        let at = event.detail().to_u64()
+        if at >= first.to_u64() && at < first.to_u64() + row.len() { return row.byte(at - first.to_u64()).to_u64() }
+    }
+    0
+}
+
+priv fn lower(sym: u64) -> u64 { if sym >= 'A' && sym <= 'Z' { sym + 32 } else { sym } }
+
+/// XIMPreeditDrawCallbackStruct and XIMText.
+@repr(C) @derive(Copy)
+pub struct DrawCall { pub caret: i32 = 0, pub first: i32 = 0, pub length: i32 = 0, pub text: u64 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct ImText { pub length: u16 = 0, pub feedback: u64 = 0, pub wide: i32 = 0, pub string: u64 = 0 }
+
+/// Replaces some characters of `text`.
+pub fn redrawn(text: str, first: u64, length: u64, with: str) -> str {
+    let from: u64 = 0
+    for _ in 0..first { from = next_char(text, from) }
+    let to = from
+    for _ in 0..length { to = next_char(text, to) }
+    "${text[..from]}$with${text[to..]}"
+}
+
+@c_fn("quickjot_preedit_start")
+pub fn on_preedit_start(ic: u64, state: u64, call: u64) -> i32 { -1 }
+
+@c_fn("quickjot_preedit_done")
+pub fn on_preedit_done(ic: u64, state: u64, call: u64) -> i32 {
+    std.hot.with_box_mut<Composing, ()>(state) { mut c =>
+        c.text = ""
+        c.caret = 0
+        c.changed = true
+    }
+    0
+}
+
+@c_fn("quickjot_preedit_draw")
+pub fn on_preedit_draw(ic: u64, state: u64, call: u64) -> i32 {
+    provide { C } {
+        let draw = DrawCall {}
+        C.copy_draw(mut draw, call, std.ffi.CSize.from_u64(std.mem.size_of<DrawCall>()))
+        let text = ImText {}
+        if draw.text != 0 { C.copy_im_text(mut text, draw.text, std.ffi.CSize.from_u64(std.mem.size_of<ImText>())) }
+        // Text without a string only restyles what is there.
+        if draw.text != 0 && text.string == 0 && text.length > 0 { return 0 }
+        let with = if text.wide != 0 { "" } else { c_text(text.string) }
+        std.hot.with_box_mut<Composing, ()>(state) { mut c =>
+            c.text = redrawn(c.text, std.num.max(draw.first, 0).to_u64(), std.num.max(draw.length, 0).to_u64(), with)
+            c.caret = std.num.max(draw.caret, 0).to_u64()
+            c.changed = true
+        }
+    }
+    0
+}
+
+@c_fn("quickjot_preedit_caret")
+pub fn on_preedit_caret(ic: u64, state: u64, call: u64) -> i32 { 0 }
+
+@c_fn("quickjot_im_lost")
+pub fn on_im_lost(im: u64, state: u64, call: u64) -> i32 {
+    std.hot.with_box_mut<Composing, ()>(state) { mut c =>
+        c.lost = true
+        c.text = ""
+        c.caret = 0
+        c.changed = true
+    }
+    0
+}

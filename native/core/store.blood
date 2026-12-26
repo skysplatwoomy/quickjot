@@ -1,0 +1,268 @@
+namespace core
+
+/// The UI's view of the queue. It only inserts and reads: the Python worker is the one uploader.
+/// The connection stays open, unlike `outbox.py`, which opens the file again for every operation.
+pub struct Store {
+    priv db: u64
+    priv path: str
+}
+
+/// A failure worded for the person at the keyboard.
+pub struct Problem {
+    pub text: str
+}
+
+/// One line of the pending list in Settings.
+@derive(Eq)
+pub struct Waiting {
+    /// "24 Dec · 09:10", "Mark done" or "Reopen".
+    pub label: str
+    pub body: str
+}
+
+@derive(Copy)
+struct Refused { code: i32 }
+
+const ROW: i32 = 100
+const DONE: i32 = 101
+const NULL: i32 = 5
+const UTF8: u8 = 1
+const TRANSIENT: u64 = std.u64.MAX
+const HAS_MOVED: i32 = 20
+const MAX_BODY: u64 = 20_000
+
+const SCHEMA: std.ffi.CStr = c"PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, body TEXT NOT NULL, captured TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, due REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, page TEXT NOT NULL, body TEXT NOT NULL, captured TEXT NOT NULL, screenshot INTEGER NOT NULL, done INTEGER NOT NULL, revision TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, due REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');"
+
+/// Creates or upgrades `outbox.sqlite3` in `dir`, which must exist.
+pub fn Store.open(dir: str) -> Store needs { Sqlite } fails { Problem } {
+    let path = "$dir/outbox.sqlite3"
+    try {
+        Store { db: connect(path)?, path }
+    } catch {
+        Refused { .. } => fail Problem { text: "Could not open local storage. Check free space and permissions, then reopen Quickjot." }
+    }
+}
+
+fn connect(path: str) -> u64 needs { Sqlite } fails { Refused } {
+    let slot = Handle { raw: 0 }
+    let code: i32 = 14
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Refused { code } }
+        code = Sqlite.open(name, mut slot, 6, 0)
+    }
+    // A failed open still returns a handle to close.
+    errdefer { let _ = Sqlite.close(slot.raw) }
+    accept(code)?
+    accept(Sqlite.timeout(slot.raw, 400))?
+    run(slot.raw, c"PRAGMA synchronous = FULL; PRAGMA secure_delete = ON")?
+    run(slot.raw, SCHEMA)?
+    if !has_column(slot.raw, "image")? { run(slot.raw, c"ALTER TABLE notes ADD COLUMN image BLOB")? }
+    if !has_column(slot.raw, "upload")? { run(slot.raw, c"ALTER TABLE notes ADD COLUMN upload TEXT")? }
+    slot.raw
+}
+
+/// Databases from 1.0 have no screenshots.
+fn has_column(db: u64, name: str) -> bool needs { Sqlite } fails { Refused } {
+    let statement = prepare(db, c"SELECT 1 FROM pragma_table_info('notes') WHERE name = ?")?
+    defer finish(statement)
+    bind(statement, 1, name)?
+    advance(statement)?
+}
+
+fn accept(code: i32) fails { Refused } {
+    if code != 0 { fail Refused { code } }
+}
+
+fn run(db: u64, sql: std.ffi.CStr) needs { Sqlite } fails { Refused } {
+    accept(Sqlite.exec(db, sql, 0, 0, 0))?
+}
+
+/// Checkpoints and removes the WAL when no other process has the database open.
+pub fn Store.close(mut store: Store) needs { Sqlite } {
+    let _ = Sqlite.close(store.db)
+    store.db = 0
+}
+
+/// Commits the idea to disk before it returns. `image` is a JPEG, or empty.
+pub fn Store.save(mut store: Store, text: str, image: [u8]) -> str needs { Sqlite, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let body = strip(text).to_owned()
+    if body.is_empty() && image.len() > 0 { body = "Screenshot" }
+    if body.is_empty() { fail Problem { text: "Type an idea first." } }
+    if scalars(body) > MAX_BODY { fail Problem { text: "Split this into ideas of up to 20,000 characters." } }
+    try {
+        let id = std.Uuid.v4()?.text()
+        let captured = local_iso(now_ms())
+        store.follow()?
+        let statement = prepare(store.db, c"INSERT INTO notes (id, body, captured, image) VALUES (?, ?, ?, ?)")?
+        defer finish(statement)
+        bind(statement, 1, id)?
+        bind(statement, 2, body)?
+        bind(statement, 3, captured)?
+        // The caller keeps the image alive, so this one is not copied.
+        if image.len() > 0 { accept(Sqlite.blob(statement, 4, image, 0))? }
+        let _ = advance(statement)?
+        id
+    } catch {
+        Refused { .. } | std.os.Errno { .. } => fail Problem { text: "Couldn’t save locally. Check free space and folder permissions, then press Enter again." }
+    }
+}
+
+/// How many ideas and ticks are waiting to sync.
+pub fn Store.count(store: Store) -> u64 needs { Sqlite } fails { Problem } {
+    try {
+        let statement = prepare(store.db, c"SELECT count(*) FROM (SELECT id FROM notes UNION SELECT id FROM checks)")?
+        defer finish(statement)
+        let _ = advance(statement)?
+        Sqlite.read_integer(statement, 0).to_u64()
+    } catch {
+        Refused { .. } => fail Problem { text: "Can’t read the local queue. Check free space." }
+    }
+}
+
+/// The newest 200 ideas that have not synced, newest first.
+pub fn Store.recent(store: Store) -> Vec<Entry> needs { Sqlite } fails { Problem } {
+    try {
+        let statement = prepare(store.db, c"SELECT id, body, captured, image IS NOT NULL FROM notes ORDER BY rowid DESC LIMIT 200")?
+        defer finish(statement)
+        let items: Vec<Entry> = []
+        while advance(statement)? {
+            let entry = Entry.new(column(statement, 0), column(statement, 1), instant(column(statement, 2)))
+            entry.screenshot = Sqlite.read_integer(statement, 3) != 0
+            items.push(move entry)
+        }
+        items
+    } catch {
+        Refused { .. } => fail Problem { text: "Couldn’t read the local queue." }
+    }
+}
+
+/// Ticks that Notion has not confirmed, blocked ones last.
+pub fn Store.checks(store: Store) -> Vec<Check> needs { Sqlite } fails { Problem } {
+    try {
+        let statement = prepare(store.db, c"SELECT id, body, captured, page, screenshot, done, due < 0, error FROM checks ORDER BY due < 0, due, rowid")?
+        defer finish(statement)
+        let items: Vec<Check> = []
+        while advance(statement)? {
+            let entry = Entry.new(column(statement, 0), column(statement, 1), instant(column(statement, 2)))
+            entry.page = column(statement, 3)
+            entry.screenshot = Sqlite.read_integer(statement, 4) != 0
+            entry.done = Sqlite.read_integer(statement, 5) != 0
+            entry.syncing = true
+            items.push(Check { entry, blocked: Sqlite.read_integer(statement, 6) != 0, error: column(statement, 7) })
+        }
+        items
+    } catch {
+        Refused { .. } => fail Problem { text: "Couldn’t read the local queue." }
+    }
+}
+
+/// What Settings lists as pending: queued ideas oldest first, then ticks on ideas that are not queued.
+pub fn Store.pending(store: Store) -> Vec<Waiting> needs { Sqlite, Locale } fails { Problem } {
+    try {
+        let statement = prepare(store.db, c"SELECT body, captured, NULL FROM notes UNION ALL SELECT * FROM (SELECT body, captured, done FROM checks WHERE id NOT IN (SELECT id FROM notes) ORDER BY due < 0, due, rowid)")?
+        defer finish(statement)
+        let items: Vec<Waiting> = []
+        while advance(statement)? {
+            let label = match Sqlite.read_type(statement, 2) {
+                NULL => clock_label(column(statement, 1))
+                _ => if Sqlite.read_integer(statement, 2) != 0 { "Mark done" } else { "Reopen" }
+            }
+            items.push(Waiting { label, body: column(statement, 0) })
+        }
+        items
+    } catch {
+        Refused { .. } => fail Problem { text: "Couldn’t open the local queue." }
+    }
+}
+
+/// Queues a tick. A newer one replaces it, even while an older one is being sent.
+pub fn Store.check(mut store: Store, entry: Entry, done: bool) needs { Sqlite, std.sys.Random } fails { Problem } {
+    try {
+        // The worker only clears the revision it sent, so a tick made meanwhile survives.
+        let revision = std.Uuid.v4()?.text()
+        store.follow()?
+        let statement = prepare(store.db, c"INSERT OR REPLACE INTO checks (id, page, body, captured, screenshot, done, revision) VALUES (?, ?, ?, ?, ?, ?, ?)")?
+        defer finish(statement)
+        let captured = utc_iso(entry.captured)
+        bind(statement, 1, entry.id)?
+        bind(statement, 2, entry.page)?
+        bind(statement, 3, entry.body)?
+        bind(statement, 4, captured)?
+        accept(Sqlite.integer(statement, 5, if entry.screenshot { 1 } else { 0 }))?
+        accept(Sqlite.integer(statement, 6, if done { 1 } else { 0 }))?
+        bind(statement, 7, revision)?
+        let _ = advance(statement)?
+    } catch {
+        Refused { .. } | std.os.Errno { .. } => fail Problem { text: "Couldn’t save the change. Try again." }
+    }
+}
+
+/// The JPEG of a queued idea, or empty.
+pub fn Store.attachment(store: Store, id: str) -> Vec<u8> needs { Sqlite } fails { Problem } {
+    try {
+        let statement = prepare(store.db, c"SELECT image FROM notes WHERE id = ?")?
+        defer finish(statement)
+        bind(statement, 1, id)?
+        if advance(statement)? { bytes(statement, 0) } else { [] }
+    } catch {
+        Refused { .. } => fail Problem { text: "Couldn’t read the local queue." }
+    }
+}
+
+/// A value the Python side stored, or "".
+pub fn Store.setting(store: Store, key: str) -> str needs { Sqlite } fails { Problem } {
+    try {
+        let statement = prepare(store.db, c"SELECT value FROM settings WHERE key = ?")?
+        defer finish(statement)
+        bind(statement, 1, key)?
+        if advance(statement)? { column(statement, 0) } else { "" }
+    } catch {
+        Refused { .. } => fail Problem { text: "Couldn’t read the local queue." }
+    }
+}
+
+/// Opens the file again when it has been moved or deleted. A write to the old one would be lost.
+fn Store.follow(mut store: Store) needs { Sqlite } fails { Refused } {
+    let moved = Flag { value: 0 }
+    if Sqlite.control(store.db, c"main", HAS_MOVED, mut moved) == 0 && moved.value == 0 { return }
+    let db = connect(store.path)?
+    let _ = Sqlite.close(store.db)
+    store.db = db
+}
+
+fn prepare(db: u64, sql: std.ffi.CStr) -> u64 needs { Sqlite } fails { Refused } {
+    let slot = Handle { raw: 0 }
+    accept(Sqlite.prepare(db, sql, -1, 0, mut slot, 0))?
+    slot.raw
+}
+
+fn finish(statement: u64) needs { Sqlite } {
+    let _ = Sqlite.finalize(statement)
+}
+
+/// SQLite copies the value: a short `str` lives inside the variable and may be gone before the step.
+fn bind(statement: u64, at: i32, value: str) needs { Sqlite } fails { Refused } {
+    accept(if value.is_empty() {
+        Sqlite.empty(statement, at, c"", 0, 0, UTF8)
+    } else {
+        Sqlite.text(statement, at, value, TRANSIENT, UTF8)
+    })?
+}
+
+fn advance(statement: u64) -> bool needs { Sqlite } fails { Refused } {
+    let code = Sqlite.step(statement)
+    if code != ROW && code != DONE { fail Refused { code } }
+    code == ROW
+}
+
+fn bytes(statement: u64, at: i32) -> Vec<u8> needs { Sqlite } {
+    let from = Sqlite.read_blob(statement, at)
+    let size = Sqlite.read_size(statement, at).to_u64()
+    let into = Vec.zeroed_u8(size)
+    if size > 0 { let _ = Sqlite.copy(mut into, from, std.ffi.CSize.from_u64(size)) }
+    into
+}
+
+fn column(statement: u64, at: i32) -> str needs { Sqlite } {
+    std.bytes.Bytes.into_str_lossy(std.bytes.Bytes.from_vec(bytes(statement, at)))
+}

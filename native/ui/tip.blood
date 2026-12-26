@@ -1,0 +1,49 @@
+namespace ui
+
+/// The tooltip. Its window is made the first time one shows.
+pub struct Tip {
+    priv pane: Pane
+    /// Waiting to show, or showing.
+    priv text: str
+    pub shown: bool
+}
+
+pub fn Tip.new() -> Tip { Tip { pane: Pane.new(.Tip, c"Quickjot"), text: "", shown: false } }
+
+const TIP_DELAY: u64 = 700
+
+
+/// Gets a tooltip ready for the control the pointer came to. An empty text puts the last one away.
+pub fn Tip.set(mut tip: Tip, desk: Desk, mut timers: Timers, text: str) needs { Host } {
+    tip.close(desk)
+    timers.stop(.Tip)
+    tip.text = text.clone()
+    if !text.is_empty() { timers.start(.Tip, TIP_DELAY) }
+}
+
+pub fn Tip.close(mut tip: Tip, desk: Desk) needs { Host } {
+    if !tip.shown { return }
+    tip.shown = false
+    tip.pane.hide(desk)
+}
+
+pub fn Tip.show(mut tip: Tip, mut desk: Desk, mut fonts: Type) needs { Host } {
+    if tip.text.is_empty() { return }
+    let text = fonts.line(Face.Tip, tip.text)
+    tip.pane.size(desk, text.w + 8, text.h + 8)
+    tip.pane.damage = tip.pane.bounds()
+    let p = tip.pane.painter()
+    p.fill(tip.pane.bounds(), rgb(0x000000))
+    p.fill(tip.pane.bounds().inset(1), rgb(0xffffdc))
+    p.text(text, 4, 4 + Face.Tip.ascent(), rgb(0x000000))
+    tip.pane.present(desk)
+    desk.refresh()
+    let (monitor, _) = desk.place()
+    let w = tip.pane.px(tip.pane.w)
+    let h = tip.pane.px(tip.pane.h)
+    let x = std.num.max(std.num.min(desk.pointer.0 + 2, monitor.right() - w), monitor.x)
+    let y = desk.pointer.1 + tip.pane.px(16)
+    if y + h > monitor.bottom() { y = desk.pointer.1 - h - 2 }
+    tip.pane.show(desk, .Some((x, y)))
+    tip.shown = true
+}

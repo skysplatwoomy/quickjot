@@ -1,0 +1,622 @@
+namespace ui
+
+/// The capture window: the editor, and the inbox that unfolds under it.
+pub struct Popup {
+    /// Its text boxes are the editor and the search box.
+    pub form: Form
+    pub inbox: Inbox
+    /// The attached screenshot, as it will be stored, and how it looks.
+    image: Vec<u8>
+    preview: Option<Picture>
+    warning: str
+    shadow: Shadow
+    /// Everything below is where the last `arrange` put things.
+    card: Rect
+    rule: i32
+    /// The window's top on its monitor and the last row panels leave free, in design pixels.
+    top: i32
+    floor: i32
+    /// The width the monitor allows.
+    room: i32
+    grab: Grab
+    shaped: bool
+    /// The fonts are still loading, so everything with text is left out.
+    pub bare: bool
+}
+
+/// What the held mouse button is doing in the inbox.
+@derive(Copy, Eq)
+priv enum Grab { None, Tick(u64), Row(u64), ListBar(i32), PageBar(i32), Page }
+
+const PITCH: i32 = 5
+const IDEA: u64 = 0
+const SEARCH: u64 = 1
+
+pub fn Popup.new(desk: Desk) -> Popup needs { Host } {
+    let buttons: Vec<Button> = [
+        Button.new(.Send, .Primary, "", .Some(.Enter), "Save idea (Enter)"),
+        Button.new(.Remove, .Flat, "Remove screenshot", .None, ""),
+        Button.new(.Inbox, .Inbox, " Inbox", .Some(.Inbox), "Browse inbox (Ctrl+I)"),
+        Button.new(.Status, .Status, "", .None, "Connection and pending ideas"),
+        Button.new(.Options, .Flat, "", .Some(.Settings), "Settings and pending ideas (Ctrl+,)"),
+    ]
+    buttons.append_move(inbox_buttons())
+    let order: Vec<Id> = [
+        Id.Idea, .Send, .Remove, .Inbox, .Status, .Options, .Search, .Open, .Done, .Shots, .Refresh, .Rows, .More,
+        .External, .Back, .Mark, .Copy, .Visit, .Detail,
+    ]
+    let fields: Vec<Field> = [
+        Field.new(.Idea, .Idea, "Type an idea or paste a screenshot", false),
+        Field.new(.Search, .Body, "Search loaded ideas", true),
+    ]
+    let form = Form.new(Pane.new(.Popup, c"Quickjot"), Controls.new(move buttons, move order, .Idea), move fields)
+    form.controls.show(.Remove, false)
+    Popup {
+        form: move form, inbox: Inbox.new(), image: [], preview: .None, warning: "", shadow: Shadow.new(desk.scale),
+        card: Rect {}, rule: 0, top: 0, floor: 900, room: 640, grab: .None, shaped: false, bare: false,
+    }
+}
+
+/// Puts everything in its place and gives the window the height that takes. Qt's layout, worked out by hand.
+pub fn Popup.arrange(mut p: Popup, mut kit: Kit) needs { Host } {
+    let w = std.num.min(640, p.room)
+    p.card = Rect { x: MARGIN, y: ABOVE, w: w - MARGIN * 2, h: 0 }
+    let left = p.card.x + 13
+    let right = p.card.right() - 13
+    p.form.fields[IDEA].rect = Rect { x: 87, y: 30, w: right - 60 - 87, h: 39 }
+    p.form.controls.place(.Send, Rect { x: right - 46, y: 32, w: 42, h: 34 })
+    let y: i32 = 79
+    if p.preview is .Some(photo) {
+        let remove = p.form.controls.width(.Remove, mut kit.fonts)
+        p.form.controls.place(.Remove, Rect { x: right - 4 - remove, y: y + (photo.h - 32) / 2, w: remove, h: 32 })
+        y += photo.h + 4 + PITCH
+    }
+    if !p.warning.is_empty() { y += p.warning_height(mut kit) + PITCH + PITCH }
+    p.rule = y
+    y += 1 + PITCH
+    let inbox = if p.bare { 0 } else { p.form.controls.width(.Inbox, mut kit.fonts) }
+    p.form.controls.place(.Inbox, Rect { x: left, y, w: inbox, h: 34 })
+    p.form.controls.place(.Options, Rect { x: right - 35, y, w: 35, h: 34 })
+    p.form.controls.show(.Status, !p.bare && p.status(kit) != "")
+    if p.form.controls.shown(.Status) {
+        p.form.controls.name(.Status, p.status(kit))
+        let status = p.form.controls.width(.Status, mut kit.fonts)
+        p.form.controls.place(.Status, Rect { x: right - 37 - status, y: y + 1, w: status, h: 31 })
+    }
+    y += 34
+    p.form.fields[SEARCH].shown = p.inbox.open && !p.inbox.detail
+    if p.inbox.open {
+        // What the screen has left under the editor, as if the inbox were closed.
+        let room = p.floor - p.top - (y + 8 + 32) - 12
+        let h = std.num.clamp(room, 165, 452)
+        p.inbox.rect = Rect { x: left, y: y + PITCH, w: right - left, h }
+        p.inbox.arrange(mut p.form.controls, mut kit)
+        p.form.fields[SEARCH].rect = p.inbox.search_rect
+        y += PITCH + h
+    }
+    p.card.h = y + 8 - p.card.y
+    p.form.pane.size(kit.desk, w, p.card.bottom() + 32)
+    p.form.pane.touch(p.form.pane.bounds())
+}
+
+/// How tall Qt makes a wrapped label that may be as wide as it likes: it tries for a shape that is not a thin strip.
+priv fn Popup.warning_height(p: Popup, mut kit: Kit) -> i32 needs { Host } {
+    let wide: i32 = 640 - 16
+    let text = kit.fonts.wrapped(.Hint, p.warning, wide)
+    if text.h < 72 && text.w > wide / 2 { text = kit.fonts.wrapped(.Hint, p.warning, wide / 2) }
+    if text.h < 36 && text.w > wide / 4 { text = kit.fonts.wrapped(.Hint, p.warning, wide / 4) }
+    text.h
+}
+
+/// What the button beside the settings says about the connection. Nothing when all is well.
+priv fn Popup.status(p: Popup, kit: Kit) -> str {
+    let count = kit.link.count
+    if !kit.link.looks_connected() { return if count > 0 { "$count local · Connect" } else { "Connect Notion" } }
+    if count > 0 { "$count pending" } else if !kit.link.error.is_empty() { "Check sync" } else { "" }
+}
+
+/// The connection or the queue changed.
+pub fn Popup.refresh(mut p: Popup, mut kit: Kit, changed: bool) needs { Host } {
+    p.form.controls.explain(.Status, if kit.link.error.is_empty() { "Connection and pending ideas" } else { kit.link.error })
+    if changed && p.inbox.open { kit.timers.start(.Reload, 450) }
+    p.inbox.dress(mut p.form.controls, kit)
+    p.arrange(mut kit)
+}
+
+pub fn Popup.paint(mut p: Popup, mut kit: Kit) needs { Host } {
+    if p.form.pane.damage.is_empty() { return }
+    let damage = p.form.pane.damage
+    let inside = p.card.inset(RADIUS)
+    let within = damage.clip(p.card.inset(1)) == damage && (damage.y >= inside.y && damage.bottom() <= inside.bottom())
+    if !within && kit.desk.composited { p.shadow.paint(p.form.pane, damage) }
+    let paint = p.form.pane.painter()
+    if within { paint.fill(damage, CARD) } else {
+        if !kit.desk.composited { paint.fill(damage, CARD) }
+        paint.box(p.card, RADIUS.to_f64(), .Some(CARD), .Some(CARD_EDGE))
+    }
+    if damage.y < 79 { paint.glyph(.Mark, 44, 35, 29) }
+    let left = p.card.x + 13
+    if p.preview is .Some(photo) { paint.picture(photo, left + 8, 79) }
+    if !p.warning.is_empty() {
+        let text = kit.fonts.wrapped(.Hint, p.warning, p.card.w - 26 - 16)
+        let h = p.warning_height(mut kit)
+        paint.lines(text, left + 8, p.rule - PITCH * 2 - h + (h - text.h) / 2, 0, false, ALARM)
+    }
+    paint.fill(Rect { x: left, y: p.rule, w: p.card.w - 26, h: 1 }, RULE)
+    if p.inbox.open && p.inbox.rect.overlaps(damage) {
+        p.inbox.paint(paint, p.form.controls, mut kit, damage)
+    }
+    if p.bare { p.form.controls.paint_glyphs(paint, mut kit.fonts) } else { p.form.paint(paint, mut kit.fonts, damage) }
+    if p.form.pane.resized || p.shaped == kit.desk.composited {
+        p.shaped = !kit.desk.composited
+        p.form.pane.shape(kit.desk, if p.shaped { .Some(p.card) } else { .None }, RADIUS)
+    }
+    p.form.pane.present(kit.desk)
+}
+
+/// Brings the window up on the monitor with the pointer, ready to type.
+pub fn Popup.present(mut p: Popup, mut kit: Kit) needs { Host } {
+    kit.desk.refresh()
+    let (monitor, free) = kit.desk.place()
+    let scale = kit.desk.scale
+    let area = Rect {
+        x: monitor.x + units(free.x - monitor.x, scale), y: monitor.y + units(free.y - monitor.y, scale),
+        w: units(free.w, scale), h: units(free.h, scale),
+    }
+    let room = area.w - 12
+    p.top = area.y + std.num.max(10, (area.h.to_f64() * 0.105).to_i32()) - 16
+    p.floor = area.bottom() - 1
+    if room != p.room {
+        p.room = room
+        p.arrange(mut kit)
+    }
+    let x = (area.x + area.right() - 1) / 2 - p.form.pane.w / 2
+    p.form.focus(mut kit, .Idea, false)
+    p.form.fields[IDEA].edit.move_to(p.form.fields[IDEA].edit.text.len(), false)
+    p.form.pane.touch(p.form.fields[IDEA].rect)
+    p.paint(mut kit)
+    p.form.pane.show(kit.desk, .Some((monitor.x + p.form.pane.px(x - monitor.x), monitor.y + p.form.pane.px(p.top - monitor.y))))
+}
+
+priv fn units(device: i32, scale: f64) -> i32 { (device.to_f64() / scale).round().to_i32() }
+
+/// Takes the window down. The draft stays, the inbox closes.
+pub fn Popup.hide(mut p: Popup, mut kit: Kit) needs { Host } {
+    p.form.rest(mut kit)
+    p.grab = .None
+    if p.inbox.open {
+        p.inbox.close(mut p.form.controls, mut kit)
+        p.form.fields[SEARCH].set("")
+        p.form.controls.focus = .Idea
+        p.arrange(mut kit)
+    }
+}
+
+/// The list of ideas or the open one can have the keyboard focus. The rest is up to the form.
+priv fn can_enter(id: Id, open: bool, detail: bool, rows: bool) -> bool {
+    match id {
+        .Rows => open && !detail && rows
+        .Detail => open && detail
+        _ => false
+    }
+}
+
+priv fn Popup.neighbour(p: Popup, back: bool) -> Id { p.form.neighbour(back) { id =>
+    can_enter(id, p.inbox.open, p.inbox.detail, p.inbox.has_rows())
+} }
+
+/// There is something Enter would save.
+pub fn Popup.has_draft(p: Popup) -> bool {
+    !p.form.fields[IDEA].edit.text.trim().is_empty() || !p.image.is_empty()
+}
+
+pub fn Popup.warn(mut p: Popup, mut kit: Kit, text: str) needs { Host } {
+    p.warning = text.clone()
+    p.arrange(mut kit)
+    p.form.focus(mut kit, .Idea, false)
+}
+
+priv fn Popup.calm(mut p: Popup, mut kit: Kit) needs { Host } {
+    if p.warning.is_empty() { return }
+    p.warning = ""
+    p.arrange(mut kit)
+}
+
+/// Commits the idea, then goes away. A failed write keeps everything on screen.
+priv fn Popup.submit(mut p: Popup, mut kit: Kit) needs { Host } {
+    if !p.has_draft() { return p.form.focus(mut kit, .Idea, false) }
+    let error = try {
+        kit.store.save(p.form.fields[IDEA].edit.text, p.image)?
+        ""
+    } catch { core.Problem { text } => text }
+    if !error.is_empty() { return p.warn(mut kit, error) }
+    p.hide(mut kit)
+    // The window goes first. The rest can happen while nobody looks.
+    X.flush(kit.desk.d)
+    kit.worker.send(.Wake)
+    p.form.fields[IDEA].set("")
+    p.warning = ""
+    p.detach(mut kit)
+}
+
+priv fn Popup.detach(mut p: Popup, mut kit: Kit) needs { Host } {
+    p.image = []
+    if p.preview is .Some(photo) { photo.free() }
+    p.preview = .None
+    p.form.controls.show(.Remove, false)
+    p.arrange(mut kit)
+}
+
+priv fn Popup.attach(mut p: Popup, mut kit: Kit, bytes: [u8]) needs { Host } {
+    match move kit.pictures.attach(bytes, kit.desk.scale) {
+        .Unreadable => p.warn(mut kit, "Couldn’t read the clipboard image.")
+        .TooLarge => p.warn(mut kit, "Couldn’t attach this image. Try a smaller screenshot.")
+        .Ready { jpeg, preview } => {
+            if p.preview is .Some(old) { old.free() }
+            p.image = move jpeg
+            p.preview = .Some(preview)
+            p.warning = ""
+            p.form.controls.show(.Remove, true)
+            p.arrange(mut kit)
+        }
+    }
+}
+
+/// Escape: one level back, and from the editor away with the draft.
+priv fn Popup.cancel(mut p: Popup, mut kit: Kit) needs { Host } {
+    if p.inbox.open {
+        if p.inbox.detail { p.back(mut kit) } else { p.toggle_inbox(mut kit) }
+        return
+    }
+    p.hide(mut kit)
+    p.form.fields[IDEA].edit.clear()
+    p.warning = ""
+    p.detach(mut kit)
+}
+
+pub fn Popup.toggle_inbox(mut p: Popup, mut kit: Kit) needs { Host } {
+    if p.inbox.open {
+        p.inbox.close(mut p.form.controls, mut kit)
+        p.form.fields[SEARCH].set("")
+        p.form.focus(mut kit, .Idea, false)
+        p.form.fields[IDEA].edit.move_to(p.form.fields[IDEA].edit.text.len(), false)
+    } else {
+        p.inbox.open = true
+        p.form.controls.check(.Inbox, true)
+        p.inbox.load(mut p.form.controls, mut kit, false, false)
+        p.form.focus(mut kit, .Search, false)
+    }
+    p.arrange(mut kit)
+}
+
+priv fn Popup.back(mut p: Popup, mut kit: Kit) needs { Host } {
+    p.inbox.leave_detail()
+    p.inbox.dress(mut p.form.controls, kit)
+    p.form.focus(mut kit, if p.inbox.has_rows() { .Rows } else { .Search }, false)
+    p.arrange(mut kit)
+}
+
+priv fn Popup.enter_detail(mut p: Popup, mut kit: Kit) needs { Host } {
+    if !p.inbox.has_rows() { return }
+    p.inbox.enter_detail(mut p.form.controls, mut kit)
+    p.form.focus(mut kit, .Detail, false)
+    p.arrange(mut kit)
+}
+
+priv fn Popup.toggle_done(mut p: Popup, mut kit: Kit, row: u64) needs { Host } {
+    let detail = p.inbox.detail
+    p.inbox.toggle(mut p.form.controls, mut kit, row)
+    if detail && !p.inbox.detail || p.form.controls.focus == .Rows && !p.inbox.has_rows() {
+        p.form.focus(mut kit, if p.inbox.has_rows() { .Rows } else { .Search }, false)
+    }
+    p.arrange(mut kit)
+}
+
+priv fn Popup.visit(mut p: Popup, mut kit: Kit, url: str) needs { Host } {
+    p.hide(mut kit)
+    X.flush(kit.desk.d)
+    if !open_link(url) {
+        p.present(mut kit)
+        p.warn(mut kit, "Couldn’t open the inbox. Check your default browser.")
+    }
+}
+
+priv fn Popup.settings(mut p: Popup, mut kit: Kit) needs { Host } {
+    p.hide(mut kit)
+    kit.next = .Settings
+}
+
+priv fn Popup.press(mut p: Popup, mut kit: Kit, id: Id) needs { Host } {
+    match id {
+        .Send => p.submit(mut kit)
+        .Remove => {
+            p.detach(mut kit)
+            p.form.focus(mut kit, .Idea, false)
+        }
+        .Inbox => p.toggle_inbox(mut kit)
+        .Status | .Options => p.settings(mut kit)
+        .Open | .Done => {
+            p.inbox.switch(mut p.form.controls, mut kit, id == .Done)
+            p.arrange(mut kit)
+        }
+        .Shots => {
+            p.inbox.shots = !p.inbox.shots
+            p.form.controls.check(.Shots, p.inbox.shots)
+            p.inbox.search(p.form.fields[SEARCH].edit.text)
+            p.arrange(mut kit)
+        }
+        .Refresh | .More => {
+            p.inbox.load(mut p.form.controls, mut kit, id == .More, id == .Refresh)
+            // Qt moves the focus on from a button that goes grey.
+            if !p.form.can_focus(id) { p.form.focus(mut kit, p.neighbour(false), false) }
+            p.arrange(mut kit)
+        }
+        .External => if kit.link.url.is_empty() { p.settings(mut kit) } else { p.visit(mut kit, kit.link.url.clone()) }
+        .Back => p.back(mut kit)
+        .Mark => p.toggle_done(mut kit, 0)
+        .Copy => {
+            kit.clip.offer(kit.desk, false, p.inbox.selected.body)
+            p.form.controls.name(.Copy, "Copied")
+            p.arrange(mut kit)
+        }
+        .Visit => p.visit(mut kit, p.inbox.selected.url())
+        _ => {}
+    }
+}
+
+/// Ctrl+O.
+priv fn Popup.open_notion(mut p: Popup, mut kit: Kit) needs { Host } {
+    if kit.link.url.is_empty() { p.settings(mut kit) } else { p.visit(mut kit, kit.link.url.clone()) }
+}
+
+pub fn Popup.key(mut p: Popup, mut kit: Kit, key: Key) needs { Host } {
+    kit.tip.set(kit.desk, mut kit.timers, "")
+    if key.is_bare() && key.sym == K_ESCAPE { return p.cancel(mut kit) }
+    if key.is_command(',') { return p.settings(mut kit) }
+    if key.is_command('o') { return p.open_notion(mut kit) }
+    if key.is_command('i') { return p.toggle_inbox(mut kit) }
+    if key.sym == K_TAB || key.sym == K_BACK_TAB {
+        return p.form.focus(mut kit, p.neighbour(key.sym == K_BACK_TAB || key.shift()), true)
+    }
+    match p.form.controls.focus {
+        .Idea | .Search => p.type_key(mut kit, key)
+        .Rows => p.list_key(mut kit, key)
+        .Detail => p.page_key(mut kit, key)
+        _ => p.button_key(mut kit, key)
+    }
+}
+
+priv fn Popup.type_key(mut p: Popup, mut kit: Kit, key: Key) needs { Host } {
+    let id = p.form.controls.focus
+    if id == .Search && key.sym == K_DOWN && key.is_bare() {
+        if p.inbox.has_rows() { p.form.focus(mut kit, .Rows, false) }
+        return
+    }
+    match p.form.type_key(mut kit, key) {
+        .Enter => if id == .Idea { p.submit(mut kit) } else { p.enter_detail(mut kit) }
+        .Paste => p.paste(mut kit, false)
+        .Edited => p.edited(mut kit)
+        _ => {}
+    }
+}
+
+/// Follows up on a change of the text in the box with the focus.
+priv fn Popup.edited(mut p: Popup, mut kit: Kit) needs { Host } {
+    if p.form.controls.focus == .Search {
+        p.inbox.search(p.form.fields[SEARCH].edit.text)
+        p.form.pane.touch(p.inbox.list_rect)
+    } else {
+        p.calm(mut kit)
+    }
+}
+
+priv fn Popup.paste(mut p: Popup, mut kit: Kit, primary: bool) needs { Host } {
+    match move p.form.paste(mut kit, primary) {
+        .Nothing => {}
+        .Image(bytes) => if p.form.controls.focus == .Idea { p.attach(mut kit, bytes) }
+        .Text(_) => p.edited(mut kit)
+    }
+}
+
+priv fn Popup.list_key(mut p: Popup, mut kit: Kit, key: Key) needs { Host } {
+    let old = p.inbox.current
+    let at = p.inbox.list.at
+    match key.sym {
+        K_SPACE => return if !key.repeat { p.toggle_done(mut kit, p.inbox.current) }
+        K_ENTER => return p.enter_detail(mut kit)
+        K_UP => p.inbox.step(-1)
+        K_DOWN => p.inbox.step(1)
+        K_PAGE_UP => p.inbox.step(- p.inbox.page_rows())
+        K_PAGE_DOWN => p.inbox.step(p.inbox.page_rows())
+        K_HOME => p.inbox.select(0)
+        K_END => p.inbox.select(p.inbox.rows.len())
+        _ => return
+    }
+    if p.inbox.list.at != at { return p.form.pane.touch(p.inbox.list_rect) }
+    for row in [old, p.inbox.current] { p.form.pane.touch(p.inbox.row_rect(row)) }
+}
+
+priv fn Popup.page_key(mut p: Popup, mut kit: Kit, key: Key) needs { Host } {
+    let page = p.inbox.page
+    if key.wants_menu() {
+        let corner = p.inbox.page_rect
+        return p.page_menu(mut kit, .Some(p.form.pane.on_screen(kit.desk, p.form.pane.px(corner.x), p.form.pane.px(corner.y))))
+    }
+    match key.sym {
+        K_UP => p.inbox.page.to(page.at - 20)
+        K_DOWN => p.inbox.page.to(page.at + 20)
+        K_PAGE_UP => p.inbox.page.to(page.at - page.view)
+        K_PAGE_DOWN => p.inbox.page.to(page.at + page.view)
+        _ => {
+            if key.is_command('a') {
+                p.inbox.reader.anchor = 0
+                p.inbox.reader.caret = p.inbox.reader.text.len()
+            } else if key.is_command('c') || key.control() && key.sym == K_INSERT {
+                let text = p.inbox.reader.selected()
+                if !text.is_empty() { kit.clip.offer(kit.desk, false, text) }
+            }
+        }
+    }
+    p.form.pane.touch(p.inbox.page_rect)
+}
+
+/// The menu of the open idea, which can only be copied.
+priv fn Popup.page_menu(mut p: Popup, mut kit: Kit, at: Option<(i32, i32)>) needs { Host } {
+    let some = p.inbox.reader.selected().len()
+    let offers = Offers { selected: some > 0, rest: some < p.inbox.reader.text.len() }
+    kit.menu.show(mut kit.desk, mut kit.fonts, offers, false, at)
+}
+
+priv fn Popup.button_key(mut p: Popup, mut kit: Kit, key: Key) needs { Host } {
+    let id = p.form.controls.focus
+    let arrow = key.sym == K_LEFT || key.sym == K_UP || key.sym == K_RIGHT || key.sym == K_DOWN
+    if arrow && (id == .Open || id == .Done) {
+        let other: Id = if id == .Open { .Done } else { .Open }
+        p.form.focus(mut kit, other, false)
+        return p.press(mut kit, other)
+    }
+    let (open, detail, rows) = (p.inbox.open, p.inbox.detail, p.inbox.has_rows())
+    p.form.button_key(mut kit, key) { id => can_enter(id, open, detail, rows) }
+}
+
+pub fn Popup.key_up(mut p: Popup, mut kit: Kit, sym: u64) needs { Host } {
+    let id = p.form.key_up(sym)
+    if id != .None { p.press(mut kit, id) }
+}
+
+pub fn Popup.mouse_down(mut p: Popup, mut kit: Kit, x: i32, y: i32, button: u32, shift: bool, clicks: u32)
+    needs { Host } {
+    kit.tip.set(kit.desk, mut kit.timers, "")
+    match p.form.mouse_down(mut kit, x, y, button, shift, clicks) {
+        .Paste => return p.paste(mut kit, true)
+        .Inside => return
+        .Outside => {
+            if button == 3 && p.inbox.open && p.inbox.detail && p.inbox.page_view().contains(x, y) {
+                p.form.focus(mut kit, .Detail, false)
+                p.page_menu(mut kit, .None)
+            }
+            if button != 1 || !p.inbox.open { return }
+        }
+    }
+    if p.inbox.detail { p.press_page(mut kit, x, y, shift, clicks) } else { p.press_list(mut kit, x, y) }
+}
+
+priv fn Popup.press_list(mut p: Popup, mut kit: Kit, x: i32, y: i32) needs { Host } {
+    if !p.inbox.has_rows() || !p.inbox.list_rect.contains(x, y) { return }
+    p.form.focus(mut kit, .Rows, false)
+    if p.inbox.row_at(x, y) is .Some(row) {
+        if x < p.inbox.list_rect.x + BOX_SIDE { p.grab = .Tick(row) } else {
+            p.grab = .Row(row)
+            p.inbox.select(row)
+        }
+    } else if x >= p.inbox.list_view().right() {
+        p.grab = .ListBar(p.inbox.list.press(track(p.inbox.list_rect), y))
+    }
+    p.form.pane.touch(p.inbox.list_rect)
+}
+
+priv fn Popup.press_page(mut p: Popup, mut kit: Kit, x: i32, y: i32, shift: bool, clicks: u32) needs { Host } {
+    if !p.inbox.page_rect.contains(x, y) { return }
+    p.form.focus(mut kit, .Detail, false)
+    p.form.pane.touch(p.inbox.page_rect)
+    if x >= p.inbox.page_view().right() {
+        p.grab = .PageBar(p.inbox.page.press(track(p.inbox.page_rect), y))
+        return
+    }
+    let corner = p.inbox.text_corner()
+    let at = p.inbox.reader.at(x - corner.0, y - corner.1)
+    p.grab = .Page
+    if clicks == 2 { return p.inbox.reader.select_word(at) }
+    p.inbox.reader.caret = at
+    if !shift { p.inbox.reader.anchor = at }
+}
+
+pub fn Popup.mouse_move(mut p: Popup, mut kit: Kit, x: i32, y: i32) needs { Host } {
+    if p.form.mouse_move(mut kit, x, y) { return }
+    match p.grab {
+        .None => p.hover(mut kit, x, y)
+        .ListBar(grip) if grip >= 0 => {
+            p.inbox.list.drag(track(p.inbox.list_rect), y - grip)
+            p.form.pane.touch(p.inbox.list_rect)
+        }
+        .PageBar(grip) if grip >= 0 => {
+            p.inbox.page.drag(track(p.inbox.page_rect), y - grip)
+            p.form.pane.touch(p.inbox.page_rect)
+        }
+        .Page => p.drag_page(mut kit, x, y)
+        _ => {}
+    }
+}
+
+/// Extends the selection in the open idea, scrolling when the pointer leaves the page.
+priv fn Popup.drag_page(mut p: Popup, mut kit: Kit, x: i32, y: i32) needs { Host } {
+    let r = p.inbox.page_rect
+    if y < r.y || y >= r.bottom() {
+        p.inbox.page.to(p.inbox.page.at + (if y < r.y { y - r.y } else { y - r.bottom() + 1 }))
+        if p.grab == .Page { kit.timers.start(.Drag, 50) }
+    }
+    let corner = p.inbox.text_corner()
+    p.inbox.reader.caret = p.inbox.reader.at(x - corner.0, std.num.clamp(y, r.y, r.bottom() - 1) - corner.1)
+    p.form.pane.touch(r)
+}
+
+/// Goes on scrolling while the pointer rests outside the page.
+pub fn Popup.drag_on(mut p: Popup, mut kit: Kit) needs { Host } {
+    if p.grab != .Page { return }
+    kit.desk.refresh()
+    let (x, y) = p.form.pane.local(kit.desk)
+    p.drag_page(mut kit, x, y)
+}
+
+priv fn Popup.hover(mut p: Popup, mut kit: Kit, x: i32, y: i32) needs { Host } {
+    let id = p.form.controls.at(x, y)
+    p.form.hover(mut kit, id)
+    let row = if p.inbox.open { p.inbox.row_at(x, y) } else { Option<u64>.None }
+    if row != p.inbox.hover {
+        if p.inbox.hover is .Some(old) { p.form.pane.touch(p.inbox.row_rect(old)) }
+        if row is .Some(new) { p.form.pane.touch(p.inbox.row_rect(new)) }
+        p.inbox.hover = row
+        kit.tip.set(kit.desk, mut kit.timers, p.inbox.row_tip())
+    }
+    let over_text = p.form.over_field(x, y) || p.inbox.open && p.inbox.detail && p.inbox.over_text(x, y)
+    p.form.pane.point(kit.desk, if id != .None || row is .Some(_) { HAND } else if over_text { BEAM } else { ARROW })
+}
+
+/// The pointer left the window.
+pub fn Popup.leave(mut p: Popup, mut kit: Kit) needs { Host } { if p.grab == .None { p.hover(mut kit, -1, -1) } }
+
+pub fn Popup.mouse_up(mut p: Popup, mut kit: Kit, x: i32, y: i32, button: u32) needs { Host } {
+    if button != 1 { return }
+    let id = p.form.mouse_up(mut kit, x, y)
+    if id != .None { return p.press(mut kit, id) }
+    let grab = p.grab
+    p.grab = .None
+    kit.timers.stop(.Drag)
+    match grab {
+        .Page => {
+            let text = p.inbox.reader.selected()
+            if !text.is_empty() { kit.clip.offer(kit.desk, true, text) }
+        }
+        .Tick(row) => {
+            if x < p.inbox.list_rect.x + BOX_SIDE && p.inbox.row_at(x, y) == .Some(row) { return p.toggle_done(mut kit, row) }
+        }
+        .Row(row) => if p.inbox.row_at(x, y) == .Some(row) { return p.enter_detail(mut kit) }
+        _ => {}
+    }
+    p.hover(mut kit, x, y)
+}
+
+/// Scrolls what is under the pointer by a number of wheel notches, or a part of one.
+pub fn Popup.wheel(mut p: Popup, mut kit: Kit, x: i32, y: i32, notches: f64) needs { Host } {
+    if !p.inbox.open { return }
+    kit.tip.set(kit.desk, mut kit.timers, "")
+    if p.inbox.detail {
+        if !p.inbox.page_rect.contains(x, y) { return }
+        p.inbox.page.roll(notches * 60.0)
+        p.form.pane.touch(p.inbox.page_rect)
+    } else if p.inbox.list_rect.contains(x, y) {
+        p.inbox.list.roll(notches * 3.0 * ROW.to_f64())
+        p.form.pane.touch(p.inbox.list_rect)
+        p.inbox.hover = p.inbox.row_at(x, y)
+    }
+}

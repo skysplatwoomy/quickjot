@@ -1,0 +1,167 @@
+namespace core
+
+@derive(Copy, Eq)
+pub enum Action { Show, Settings, Background, Quit, Reload }
+
+pub fn Action.name(action: Action) -> str {
+    match action {
+        .Show => "show"
+        .Settings => "settings"
+        .Background => "background"
+        .Quit => "quit"
+        .Reload => "reload"
+    }
+}
+
+pub fn Action.parse(line: str) -> Option<Action> {
+    match line.trim() {
+        "show" => .Some(.Show)
+        "settings" => .Some(.Settings)
+        "background" => .Some(.Background)
+        "quit" => .Some(.Quit)
+        "reload" => .Some(.Reload)
+        _ => .None
+    }
+}
+
+pub enum Claim {
+    /// This process is the resident now.
+    Resident { listener: Listener }
+    /// The resident took the command, or there was nothing to quit or reload.
+    Handed
+    /// Another process holds the lock and does not answer.
+    Busy
+    /// No private runtime directory, or the socket cannot be made there.
+    Broken
+}
+
+/// The single instance: a lock and `$XDG_RUNTIME_DIR/quickjot.sock`. Both work with the Python client,
+/// which can be the resident during an upgrade and can want to become one after a fallback.
+pub struct Listener {
+    priv epoll: i32
+    priv socket: i32
+    priv lock: i32
+    priv path: str
+    priv lock_path: str
+}
+
+pub fn Listener.claim(action: Action) -> Claim needs { Posix } {
+    let .Some(dir) = runtime_dir() else { return .Broken }
+    claim_in(dir, action)
+}
+
+fn claim_in(dir: str, action: Action) -> Claim needs { Posix } {
+    let lock_path = "$dir/Quickjot-${Posix.getuid()}.lock"
+    for _ in 0..15 {
+        let lock = take_lock(lock_path)
+        if lock >= 0 {
+            if action is .Quit | .Reload {
+                drop_lock(lock_path, lock)
+                return .Handed
+            }
+            return listen("$dir/quickjot.sock", lock_path, lock)
+        }
+        if hand(dir, action.name(), 150_000) { return .Handed }
+        let _ = Posix.sleep(40_000)
+    }
+    .Busy
+}
+
+fn listen(path: str, lock_path: str, lock: i32) -> Claim needs { Posix } {
+    let socket = Posix.socket(1, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)
+    // A socket left by a killed resident refuses connections but still blocks bind.
+    unlink(path)
+    if address(path) is .Some(at) && Posix.bind(socket, at, ADDRESS_SIZE) == 0 && Posix.listen(socket, 16) == 0 {
+        let epoll = Posix.epoll(EPOLL_CLOEXEC)
+        watch(epoll, socket, READABLE)
+        return .Resident(Listener { epoll, socket, lock, path: path.clone(), lock_path: lock_path.clone() })
+    }
+    let _ = Posix.close(socket)
+    drop_lock(lock_path, lock)
+    .Broken
+}
+
+/// Poll it for reading, then call `accept`. It stays the same for the life of the listener.
+pub fn Listener.fd(listener: Listener) -> i32 { listener.epoll }
+
+/// The commands that have arrived. Never blocks.
+pub fn Listener.accept(mut listener: Listener) -> Vec<Action> needs { Posix } {
+    let actions: Vec<Action> = []
+    let ready = Ready { events: 0, data: 0, more: 0 }
+    // A client that has connected but not written yet waits in the epoll set.
+    while Posix.wait(listener.epoll, mut ready, 1, 0) == 1 {
+        let peer = ready.data.to_i32()
+        if peer == listener.socket {
+            peer = Posix.accept(listener.socket, 0, 0, SOCK_NONBLOCK | SOCK_CLOEXEC)
+            if peer >= 0 { watch(listener.epoll, peer, READABLE) }
+            continue
+        }
+        let line: [u8; 40] = [0; 40]
+        let size = Posix.read(peer, mut line)
+        // Closing also takes it out of the epoll set.
+        let _ = Posix.close(peer)
+        if size > 0 {
+            if Action.parse(std.text.from_utf8_lossy(line[..size.to_u64()])) is .Some(action) { actions.push(action) }
+        }
+    }
+    actions
+}
+
+/// Removes the socket, then the lock. The installer waits for the socket to vanish.
+pub fn Listener.close(mut listener: Listener) needs { Posix } {
+    let _ = Posix.close(listener.epoll)
+    unlink(listener.path)
+    let _ = Posix.close(listener.socket)
+    drop_lock(listener.lock_path, listener.lock)
+}
+
+/// The descriptor of the lock, or -1 while another process holds it.
+///
+/// This is Qt's QLockFile: a file that names its owner, plus a flock on it. The flock decides, because
+/// it goes away with its process. Qt also takes any file over 30 seconds old that it can flock.
+fn take_lock(path: str) -> i32 needs { Posix } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) ?? c""
+        let fd = Posix.open(name, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        if fd < 0 { return -1 }
+        let ours = Stat { words: [0; 18] }
+        let there = Stat { words: [0; 18] }
+        // The file can be unlinked, and made again by someone else, between the open and the flock.
+        if Posix.flock(fd, LOCK_EX | LOCK_NB) != 0 || Posix.fstat(fd, mut ours) != 0 ||
+            Posix.stat(name, mut there) != 0 || ours.words[1] != there.words[1] {
+            let _ = Posix.close(fd)
+            return -1
+        }
+        let owner = "${Posix.getpid()}\n${self_name()}\n\n"
+        let _ = Posix.truncate(fd, 0)
+        let _ = Posix.write(fd, owner)
+        fd
+    }
+}
+
+fn drop_lock(path: str, lock: i32) needs { Posix } {
+    unlink(path)
+    let _ = Posix.close(lock)
+}
+
+/// Sends `command` to the resident listening in `dir`. The time limit is for one that hangs.
+pub fn hand(dir: str, command: str, limit: i64) -> bool needs { Posix } {
+    let .Some(at) = address("$dir/quickjot.sock") else { return false }
+    let fd = Posix.socket(1, SOCK_STREAM | SOCK_CLOEXEC, 0)
+    let _ = Posix.setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, Timeout { seconds: 0, micros: limit }, 16)
+    let line = "$command\n"
+    let sent = Posix.connect(fd, at, ADDRESS_SIZE) == 0 && Posix.write(fd, line) == line.len().to_i64()
+    let _ = Posix.close(fd)
+    sent
+}
+
+fn address(path: str) -> Option<Address> {
+    let at = Address { family: 1, path: [0; 108] }
+    if path.len() >= 108 { return .None }
+    for i in 0..path.len() { at.path[i] = path.byte(i) }
+    .Some(at)
+}
+
+fn unlink(path: str) needs { Posix } {
+    provide { std.mem.Arena } { let _ = Posix.unlink(std.ffi.CStr.from_str(path) ?? c"") }
+}

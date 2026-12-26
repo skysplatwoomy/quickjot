@@ -10,7 +10,7 @@ android {
         applicationId "dev.quickjot"
         minSdk 26
         targetSdk 35
-        versionCode 3
+        versionCode 4
         versionName rootProject.file("../VERSION").text.trim()
     }
     compileOptions {

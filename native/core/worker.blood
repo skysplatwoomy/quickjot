@@ -1,0 +1,316 @@
+namespace core
+
+/// The Python process that owns Notion, the keyring and delivery. The UI thread never waits for it.
+///
+/// Both directions of one socket carry frames: a little-endian u32 length, a kind byte, then the fields.
+/// Strings are a u32 length and UTF-8. `desktop/quickjot/worker.py` is the other end.
+pub struct Worker {
+    priv app: str
+    priv epoll: i32
+    priv timer: i32
+    /// -1 while it is not running.
+    priv peer: i32
+    priv pid: i32
+    priv started: u64
+    /// Seconds to wait before the next restart.
+    priv pause: i64
+    priv outgoing: std.bytes.Bytes
+    priv sent: u64
+    priv incoming: std.bytes.Bytes
+    priv reads: Vec<Pending>
+    priv connecting: bool
+    priv url: str
+    priv connected: bool
+}
+
+@derive(Copy)
+struct Pending { request: u32, preview: bool }
+
+pub enum Command {
+    Wake
+    Retry
+    Online
+    Connect { token: str, link: str }
+    Disconnect
+    Read { request: u32, cursor: str, done: bool }
+    Preview { request: u32, id: str, page: str }
+}
+
+pub enum Event {
+    /// `state` is one of start, ready, waiting, syncing, connected, failed and error. `url` is empty without an inbox.
+    State { state: str, url: str, connected: bool, error: str }
+    /// A failed read has an `error` and leaves `cursor` and `has_done` unset.
+    Page { request: u32, entries: Vec<Entry>, cursor: str, has_done: bool, error: str }
+    /// JPEG bytes, empty with an `error`.
+    Image { request: u32, bytes: Vec<u8>, error: str }
+    /// It died. Reads in flight have already failed and it restarts by itself.
+    Exited
+}
+
+struct Bad {}
+
+const SECOND: u64 = 1_000_000_000
+const MAX_FRAME: u64 = 8 << 20
+const START: str = "import sys; sys.path.insert(0, sys.argv[1]); from quickjot.worker import main; main()"
+
+/// `app` is the directory that holds `quickjot/worker.py`. Starts nothing.
+pub fn Worker.new(app: str) -> Worker needs { Posix } {
+    let epoll = Posix.epoll(EPOLL_CLOEXEC)
+    let timer = Posix.timer(1, O_CLOEXEC)
+    watch(epoll, timer, READABLE)
+    Worker {
+        app: app.clone(), epoll, timer, peer: -1, pid: 0, started: 0, pause: 1,
+        outgoing: std.bytes.Bytes.new(), sent: 0, incoming: std.bytes.Bytes.new(),
+        reads: [], connecting: false, url: "", connected: false,
+    }
+}
+
+/// Starts the process. Call it after the first paint. Commands sent earlier are delivered then.
+pub fn Worker.spawn(mut worker: Worker) needs { Posix, std.sys.Clock } {
+    worker.reap()
+    let pair: [i32; 2] = [-1; 2]
+    let _ = Posix.pair(1, SOCK_STREAM | SOCK_CLOEXEC, 0, mut pair)
+    let actions: [u8; 128] = [0; 128]
+    let _ = Posix.actions(mut actions)
+    let _ = Posix.onto(mut actions, pair[1], 0)
+    let _ = Posix.onto(mut actions, pair[1], 1)
+    let pid: [i32; 1] = [0]
+    provide { std.mem.Arena } {
+        let app = std.ffi.CStr.from_str(worker.app) ?? c""
+        let code = std.ffi.CStr.from_str(START) ?? c""
+        let argv: Vec<u64> = [c"python3".as_ptr(), c"-I".as_ptr(), c"-c".as_ptr(), code.as_ptr(), app.as_ptr(), 0]
+        let environ: [u8; 8] = [0; 8]
+        let _ = Posix.copy(mut environ, Posix.symbol(0, c"environ"), std.ffi.CSize.from_u64(8))
+        if Posix.spawn(mut pid, c"/usr/bin/python3", actions, 0, argv, std.bytes.load_u64_le(environ, 0)) == 0 {
+            worker.pid = pid[0]
+        }
+    }
+    let _ = Posix.forget(mut actions)
+    let _ = Posix.close(pair[1])
+    // Without a process this end reads as closed, so a failed start takes the same path as a crash.
+    worker.peer = pair[0]
+    worker.started = std.sys.Clock.now()
+    watch(worker.epoll, worker.peer, READABLE)
+    worker.flush()
+}
+
+/// Poll it for reading, then call `drain`. It stays the same for the life of the worker.
+pub fn Worker.fd(worker: Worker) -> i32 { worker.epoll }
+
+pub fn Worker.send(mut worker: Worker, move command: Command) needs { Posix } {
+    let frame = std.bytes.Bytes.new()
+    match move command {
+        .Wake => frame.push_byte('w')
+        .Retry => frame.push_byte('r')
+        .Online => frame.push_byte('o')
+        .Disconnect => frame.push_byte('d')
+        .Connect { token, link } => {
+            frame.push_byte('c')
+            put(mut frame, token)
+            put(mut frame, link)
+            worker.connecting = true
+        }
+        .Read { request, cursor, done } => {
+            frame.push_byte('l')
+            frame.push_u32_le(request)
+            put(mut frame, cursor)
+            frame.push_byte(if done { 1 } else { 0 })
+            worker.reads.push(Pending { request, preview: false })
+        }
+        .Preview { request, id, page } => {
+            frame.push_byte('p')
+            frame.push_u32_le(request)
+            put(mut frame, id)
+            put(mut frame, page)
+            worker.reads.push(Pending { request, preview: true })
+        }
+    }
+    worker.outgoing.push_u32_le(frame.len().to_u32())
+    worker.outgoing.push_bytes(frame)
+    if worker.peer >= 0 { worker.flush() }
+}
+
+fn put(mut frame: std.bytes.Bytes, text: str) {
+    frame.push_u32_le(text.len().to_u32())
+    frame.push_str(text)
+}
+
+/// Writes what fits. The rest goes when the socket has room again.
+fn Worker.flush(mut worker: Worker) needs { Posix } {
+    while worker.sent < worker.outgoing.len() {
+        let size = Posix.send(worker.peer, worker.outgoing.view_of()[worker.sent..], MSG_NOSIGNAL | MSG_DONTWAIT)
+        if size <= 0 { break }
+        worker.sent += size.to_u64()
+    }
+    let events = READABLE | WRITABLE
+    if worker.sent == worker.outgoing.len() {
+        worker.outgoing.clear()
+        worker.sent = 0
+        events = READABLE
+    }
+    let _ = Posix.control(worker.epoll, 3, worker.peer, Ready { events, data: worker.peer.to_u32(), more: 0 })
+}
+
+/// What has arrived, in order. Never blocks and reads a bounded amount, so poll again afterwards.
+pub fn Worker.drain(mut worker: Worker) -> Vec<Event> needs { Posix, std.sys.Clock } {
+    let events: Vec<Event> = []
+    let ready = Ready { events: 0, data: 0, more: 0 }
+    for _ in 0..16 {
+        if Posix.wait(worker.epoll, mut ready, 1, 0) != 1 { break }
+        if ready.data.to_i32() == worker.timer {
+            worker.arm(0)
+            worker.spawn()
+            continue
+        }
+        if ready.events & WRITABLE != 0 { worker.flush() }
+        if ready.events & READABLE == 0 && ready.events & HANGUP == 0 { continue }
+        let block: [u8; 65536] = [0; 65536]
+        let size = Posix.receive(worker.peer, mut block, MSG_DONTWAIT)
+        if size > 0 { worker.incoming.push_bytes(block[..size.to_u64()]) }
+        let sound = try {
+            worker.parse(mut events)?
+            true
+        } catch {
+            Bad {} => false
+        }
+        if size <= 0 || !sound {
+            worker.died(mut events)
+            break
+        }
+    }
+    events
+}
+
+fn Worker.parse(mut worker: Worker, mut events: Vec<Event>) fails { Bad } {
+    let at: u64 = 0
+    while worker.incoming.len() - at >= 4 {
+        let size = std.bytes.load_u32_le(worker.incoming, at).to_u64()
+        if size > MAX_FRAME { fail Bad {} }
+        if worker.incoming.len() - at - 4 < size { break }
+        let event = decode(worker.incoming.view_of()[at + 4..at + 4 + size])?
+        at += 4 + size
+        match event {
+            .State { state, url, connected, .. } => {
+                worker.url = url.clone()
+                worker.connected = connected
+                if state == "connected" || state == "failed" { worker.connecting = false }
+            }
+            .Page { request, .. } => worker.answered(request)
+            .Image { request, .. } => worker.answered(request)
+            .Exited => {}
+        }
+        events.push(move event)
+    }
+    if at == 0 { return }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(worker.incoming.view_of()[at..])
+    worker.incoming = rest
+}
+
+fn Worker.answered(mut worker: Worker, request: u32) {
+    worker.reads = worker.reads.filter { read => read.request != request }
+}
+
+fn decode(frame: [u8]) -> Event fails { Bad } {
+    let at: u64 = 0
+    match byte(frame, mut at)? {
+        's' => {
+            let state = words(frame, mut at)?
+            let url = words(frame, mut at)?
+            let connected = byte(frame, mut at)? != 0
+            .State { state, url, connected, error: words(frame, mut at)? }
+        }
+        'l' => {
+            let request = number(frame, mut at)?
+            let error = words(frame, mut at)?
+            let cursor = words(frame, mut at)?
+            let has_done = byte(frame, mut at)? != 0
+            let entries: Vec<Entry> = []
+            while at < frame.len() {
+                if frame.len() - at < 8 { fail Bad {} }
+                let captured = std.bytes.load_i64_le(frame, at)
+                at += 8
+                let flags = byte(frame, mut at)?
+                let id = words(frame, mut at)?
+                let page = words(frame, mut at)?
+                let entry = Entry.new(id, words(frame, mut at)?, captured)
+                entry.page = page
+                entry.screenshot = flags & 1 != 0
+                entry.done = flags & 2 != 0
+                entries.push(move entry)
+            }
+            .Page { request, entries, cursor, has_done, error }
+        }
+        'p' => {
+            let request = number(frame, mut at)?
+            let error = words(frame, mut at)?
+            .Image { request, bytes: frame[at..].to_vec(), error }
+        }
+        _ => fail Bad {}
+    }
+}
+
+fn byte(frame: [u8], mut at: u64) -> u8 fails { Bad } {
+    if at >= frame.len() { fail Bad {} }
+    at += 1
+    frame[at - 1]
+}
+
+fn number(frame: [u8], mut at: u64) -> u32 fails { Bad } {
+    if frame.len() - at < 4 { fail Bad {} }
+    at += 4
+    std.bytes.load_u32_le(frame, at - 4)
+}
+
+fn words(frame: [u8], mut at: u64) -> str fails { Bad } {
+    let size = number(frame, mut at)?.to_u64()
+    if frame.len() - at < size { fail Bad {} }
+    at += size
+    std.text.from_utf8_lossy(frame[at - size..at])
+}
+
+/// Fails what was in flight and schedules a restart, after 1 second at first and 60 at most.
+fn Worker.died(mut worker: Worker, mut events: Vec<Event>) needs { Posix, std.sys.Clock } {
+    let _ = Posix.close(worker.peer)
+    worker.peer = -1
+    if worker.pid > 0 { let _ = Posix.kill(worker.pid, SIGKILL) }
+    if std.sys.Clock.now() - worker.started > 60 * SECOND { worker.pause = 1 }
+    worker.arm(worker.pause)
+    worker.pause = std.num.min(worker.pause * 2, 60)
+    worker.outgoing.clear()
+    worker.sent = 0
+    worker.incoming.clear()
+    for read in worker.reads {
+        events.push(if read.preview {
+            Event.Image { request: read.request, bytes: [], error: "Preview unavailable." }
+        } else {
+            Event.Page { request: read.request, entries: [], cursor: "", has_done: false, error: "Couldn’t load ideas. Try Refresh." }
+        })
+    }
+    worker.reads = []
+    if worker.connecting {
+        events.push(Event.State { state: "failed", url: worker.url.clone(), connected: worker.connected, error: "Connection failed." })
+        worker.connecting = false
+    }
+    events.push(Event.Exited)
+}
+
+/// Seconds until the restart. 0 turns the timer off.
+fn Worker.arm(worker: Worker, seconds: i64) needs { Posix } {
+    let _ = Posix.after(worker.timer, 0, Span { every: 0, every_nanos: 0, seconds, nanos: 0 }, 0)
+}
+
+fn Worker.reap(mut worker: Worker) needs { Posix } {
+    if worker.pid > 0 { let _ = Posix.waitpid(worker.pid, 0, 0) }
+    worker.pid = 0
+}
+
+/// Returns once the process is gone, so that two uploaders never overlap. Like the Qt client, it does not
+/// wait for a delivery: the queue recorded the attempt before it started.
+pub fn Worker.stop(mut worker: Worker) needs { Posix } {
+    worker.arm(0)
+    if worker.peer >= 0 { let _ = Posix.close(worker.peer) }
+    worker.peer = -1
+    if worker.pid > 0 { let _ = Posix.kill(worker.pid, SIGKILL) }
+    worker.reap()
+}

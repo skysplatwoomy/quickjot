@@ -1,6 +1,7 @@
 package dev.quickjot;
 
 import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -8,6 +9,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.os.Looper;
 import android.view.View;
 import android.widget.EditText;
 
@@ -25,6 +27,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.HashSet;
 import java.util.Set;
@@ -105,17 +108,21 @@ public final class ScreenshotTest {
     }
 
     @Test public void aFrameIsNeverSavedOrReusedAfterDismissal() {
-        int[] releases = {0};
-        QuickjotAssistant.Frame frame = new QuickjotAssistant.Frame(f -> releases[0]++);
+        QuickjotAssistant.Frame frame = new QuickjotAssistant.Frame();
         Bitmap image = Bitmap.createBitmap(18, 18, Bitmap.Config.ARGB_8888);
         frame.receive(image);
         assertSame(image, frame.image());
         frame.close();
         frame.receive(image);
         frame.close();
-        assertEquals(1, releases[0]);
         assertNull(frame.image());
         assertEquals(0, db.count());
+        QuickjotAssistant.Frame open = new QuickjotAssistant.Frame();
+        open.receive(image);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(119));
+        assertSame(image, open.image());
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        assertNull(open.image());
     }
 
     @Test public void projectionCancelPreservesDraftAndDoesNotSave() {

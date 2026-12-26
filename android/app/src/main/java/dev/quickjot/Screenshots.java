@@ -5,12 +5,14 @@ import android.graphics.Bitmap;
 import java.io.ByteArrayOutputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 
 final class Screenshots {
     // Leave room in a 2 MiB Android CursorWindow and stay below Notion’s free-plan limit.
     static final int MAX_BYTES = 1536 * 1024;
     static final String UNAVAILABLE = "This screen is blank or protected. Nothing was saved.";
     static final ExecutorService DISK = Executors.newSingleThreadExecutor();
+    static final ScheduledExecutorService AHEAD = Executors.newSingleThreadScheduledExecutor();
 
     private Screenshots() {}
 

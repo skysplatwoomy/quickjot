@@ -1,0 +1,351 @@
+namespace ui
+
+/// The windows, and what is going on between events.
+pub struct App {
+    kit: Kit
+    popup: Popup
+    settings: Settings
+    ime: Ime
+    pointer: Pointer
+    assist: core.Assist
+    running: bool
+    /// The key held down, to tell its repeats from presses.
+    held: u32
+    clicks: Clicks
+}
+
+/// Presses in quick succession on one spot.
+@derive(Copy)
+struct Clicks { count: u32 = 0, button: u32 = 0, time: u64 = 0, x: i32 = 0, y: i32 = 0 }
+
+const DOUBLE_CLICK: u64 = 400
+
+/// Runs the resident until it is told to quit. Falls back to the Qt client where this one cannot work.
+pub fn run(mut listener: core.Listener, action: core.Action, app: str) -> u8 needs { Host } {
+    let assist = core.Assist.ask()
+    // Fontconfig reads its files on a thread of its own from here on.
+    let fonts = Type.new()
+    let opened = open(move fonts, move assist, app)
+    let next = action
+    if move opened is .Some(a) {
+        if !a.assist.wait() {
+            let ended = serve(mut a, mut listener, action)
+            if !ended { next = .Background }
+            a.end()
+            if ended {
+                listener.close()
+                return 0
+            }
+        } else { a.end() }
+    }
+    listener.close()
+    core.fallback(next)
+    1
+}
+
+fn open(move fonts: Type, move assist: core.Assist, app: str) -> Option<App> needs { Host } {
+    let .Some(desk) = provide { std.mem.Arena } { Desk.open() } else { return .None }
+    fonts.smooth(desk.smoothing)
+    let store = core.Store.open(core.data_dir()) catch { core.Problem { .. } => return .None }
+    let link = Link { state: "start", url: known_inbox(store), connected: false, error: "", count: store.count() ?? 0 }
+    let popup = Popup.new(desk)
+    let settings = Settings.new(core.hotkey(app))
+    let kit = Kit {
+        desk: move desk, fonts: move fonts, store: move store, worker: core.Worker.new(app), timers: Timers {},
+        clip: Clip.new(), pictures: Pictures {}, link: move link, tip: Tip.new(), menu: Menu.new(), next: .Stay,
+    }
+    .Some(App {
+        kit: move kit, popup: move popup, settings: move settings, ime: Ime.new(), pointer: Pointer {}, assist: move assist,
+        running: true, held: 0, clicks: Clicks {},
+    })
+}
+
+@derive(std.Json)
+struct Saved { database: str }
+
+/// The address of the inbox this device was connected to last, or empty.
+fn known_inbox(store: core.Store) -> str needs { Host } {
+    let text = store.setting("inbox") ?? ""
+    if text.is_empty() { return "" }
+    let saved = std.json.decode<Saved>(text) catch { std.json.Bad { .. } => return "" }
+    "https://www.notion.so/${saved.database.replace("-", "")}"
+}
+
+/// Runs until it is told to quit, or returns false once a screen reader has come into use and nothing is open.
+fn serve(mut a: App, mut listener: core.Listener, action: core.Action) -> bool needs { Host } {
+    let d = a.kit.desk.d
+    let ignored = Int {}
+    X.detectable_repeat(d, 1, mut ignored)
+    if action is .Show {
+        // Loading the fonts takes longer than all the rest. Meanwhile the window manager can put the window up and
+        // the person can type.
+        a.popup.bare = true
+        a.popup.arrange(mut a.kit)
+        a.act(action)
+        X.flush(d)
+        a.popup.bare = false
+    }
+    a.popup.arrange(mut a.kit)
+    if !(action is .Show) { a.act(action) }
+    a.popup.paint(mut a.kit)
+    X.flush(d)
+    // Now that the window is up, the slow parts.
+    a.kit.worker.spawn()
+    a.ime.open(a.kit.desk)
+    a.pointer.open(a.kit.desk)
+    a.pointer.watch(a.kit.desk, a.popup.form.pane.window)
+    a.pointer.watch(a.kit.desk, a.settings.form.pane.window)
+    while a.running {
+        while X.pending(d) > 0 {
+            let event = Event.empty()
+            X.next(d, mut event)
+            a.event(mut event)
+        }
+        while a.kit.timers.take() is .Some(tick) { a.tick(tick) }
+        let next = std.mem.replace(mut a.kit.next, .Stay)
+        if next != .Stay { a.act(if next is .Settings { .Settings } else { .Quit }) }
+        a.paint()
+        X.flush(d)
+        if !a.running { break }
+        if a.assist.on && a.unused() { return false }
+        let fds = [
+            PollFd { fd: X.fd(d), events: 1 }, PollFd { fd: listener.fd(), events: 1 },
+            PollFd { fd: a.kit.worker.fd(), events: 1 }, PollFd { fd: a.assist.fd, events: 1 },
+        ]
+        // The flush may have read events that poll knows nothing about.
+        let wait = if X.queued(d, 0) > 0 { 0 } else { a.kit.timers.wait() }
+        let _ = C.poll(mut fds, std.ffi.CULong.from_u64(4), wait)
+        if fds[1].ready != 0 { for command in listener.accept() { a.act(command) } }
+        if fds[2].ready != 0 { for event in a.kit.worker.drain() { a.heard(event) } }
+        if fds[3].ready != 0 { a.assist.hear() }
+    }
+    true
+}
+
+/// Nothing is on screen and no draft is waiting for the popup to come back.
+fn App.unused(a: App) -> bool {
+    !a.settings.form.pane.shown && !a.popup.form.pane.shown && !a.popup.has_draft()
+}
+
+/// Lets go of everything but the lock and the socket. Whoever takes those next must find no uploader.
+fn App.end(mut a: App) needs { Host } {
+    a.settings.close(mut a.kit)
+    a.popup.form.pane.hide(a.kit.desk)
+    X.flush(a.kit.desk.d)
+    a.assist.close()
+    a.kit.worker.stop()
+    a.kit.store.close()
+}
+
+fn App.act(mut a: App, action: core.Action) needs { Host } {
+    match action {
+        .Show => {
+            a.settings.close(mut a.kit)
+            if a.popup.form.pane.shown && a.popup.form.pane.focused { a.popup.hide(mut a.kit) } else {
+                a.popup.present(mut a.kit)
+            }
+        }
+        .Settings => {
+            a.popup.hide(mut a.kit)
+            a.settings.present(mut a.kit)
+            a.pointer.watch(a.kit.desk, a.settings.form.pane.window)
+        }
+        .Background => {}
+        .Quit => a.running = false
+        .Reload => a.kit.worker.send(.Retry)
+    }
+}
+
+/// News from the worker.
+fn App.heard(mut a: App, event: core.Event) needs { Host } {
+    match event {
+        .State { state, url, connected, error } => a.linked(state, url, connected, error)
+        .Page { request, entries, cursor, has_done, error } => {
+            if a.popup.inbox.received(
+                mut a.popup.form.controls, a.kit, request, entries.clone(), cursor.clone(), has_done, error,
+            ) { a.popup.arrange(mut a.kit) }
+        }
+        .Image { request, bytes, error } => {
+            if a.popup.inbox.show_photo(mut a.kit, request, bytes, error) { a.popup.arrange(mut a.kit) }
+        }
+        .Exited => {}
+    }
+}
+
+fn App.linked(mut a: App, state: str, url: str, connected: bool, error: str) needs { Host } {
+    let count: u64 = 0
+    let trouble = error.clone()
+    try { count = a.kit.store.count()? } catch {
+        core.Problem { .. } => trouble = "Can’t read the local queue. Check free space."
+    }
+    let changed = url != a.kit.link.url || connected != a.kit.link.connected || count != a.kit.link.count
+    // What was read from one inbox says nothing about another.
+    if url != a.kit.link.url || !connected { a.popup.inbox.cache.forget() }
+    a.kit.link = Link { state: state.clone(), url: url.clone(), connected, error: move trouble, count }
+    a.popup.refresh(mut a.kit, changed)
+    a.settings.refresh(mut a.kit)
+}
+
+fn App.tick(mut a: App, tick: Tick) needs { Host } {
+    match tick {
+        .Blink => {
+            a.popup.form.blink(mut a.kit)
+            a.settings.form.blink(mut a.kit)
+        }
+        .Reload => {
+            a.popup.inbox.load(mut a.popup.form.controls, mut a.kit, false, false)
+            a.popup.arrange(mut a.kit)
+        }
+        .Tip => a.kit.tip.show(mut a.kit.desk, mut a.kit.fonts)
+        .Drag => a.popup.drag_on(mut a.kit)
+    }
+}
+
+/// Draws what changed, and tells the input method where the caret went.
+fn App.paint(mut a: App) needs { Host } {
+    if a.ime.composed() is .Some((text, caret)) {
+        a.popup.form.compose(mut a.kit, text, caret)
+        a.settings.form.compose(mut a.kit, text, caret)
+    }
+    let moved = !a.popup.form.pane.damage.is_empty() || !a.settings.form.pane.damage.is_empty()
+    a.popup.paint(mut a.kit)
+    a.settings.paint(mut a.kit)
+    if !moved { return }
+    if a.popup.form.spot(a.kit) is .Some((x, y)) { a.ime.place(a.popup.form.pane.window, x, y) }
+    if a.settings.form.spot(a.kit) is .Some((x, y)) { a.ime.place(a.settings.form.pane.window, x, y) }
+}
+
+/// The event belongs to the settings window, not to the popup.
+fn App.in_settings(a: App, event: Event) -> bool {
+    a.settings.form.pane.window != 0 && event.window() == a.settings.form.pane.window
+}
+
+fn App.event(mut a: App, mut event: Event) needs { Host } {
+    if X.filter(mut event, 0) != 0 { return }
+    if a.kit.desk.on_event(mut event) { a.popup.form.pane.touch(a.popup.form.pane.bounds()) }
+    if event.kind() == GENERIC {
+        if a.pointer.translate(a.kit.desk, mut event) is .Some((plain, notches)) {
+            if notches == 0.0 { a.input(mut plain) } else { a.wheel(plain, notches) }
+        }
+    } else { a.input(mut event) }
+}
+
+fn App.input(mut a: App, mut event: Event) needs { Host } {
+    let kind = event.kind()
+    if a.kit.menu.open && (kind == BUTTON_PRESS || kind == BUTTON_RELEASE || kind == MOTION || kind == LEAVE_WINDOW) {
+        let choice = a.kit.menu.pointer(a.kit.desk, mut a.kit.fonts, event)
+        return a.chosen(choice)
+    }
+    match kind {
+        KEY_PRESS | KEY_RELEASE => a.key(mut event, kind == KEY_PRESS)
+        BUTTON_PRESS | BUTTON_RELEASE => a.button(event, kind == BUTTON_PRESS)
+        MOTION => {
+            // Only the latest position matters.
+            if X.queued(a.kit.desk.d, 0) > 0 {
+                let next = Event.empty()
+                X.peek(a.kit.desk.d, mut next)
+                if next.kind() == MOTION && next.window() == event.window() || a.pointer.is_motion(next) { return }
+            }
+            let (x, y) = a.point(event)
+            if a.in_settings(event) { a.settings.mouse_move(mut a.kit, x, y) } else { a.popup.mouse_move(mut a.kit, x, y) }
+        }
+        ENTER_WINDOW => a.pointer.measure(a.kit.desk)
+        LEAVE_WINDOW => if a.in_settings(event) { a.settings.mouse_move(mut a.kit, -1, -1) } else { a.popup.leave(mut a.kit) }
+        FOCUS_IN | FOCUS_OUT => a.focus(event, kind == FOCUS_IN)
+        CONFIGURE => if a.in_settings(event) { a.settings.resized(mut a.kit, event.int(56), event.int(60)) }
+        CLIENT_MESSAGE => a.message(mut event)
+        SELECTION_REQUEST => a.kit.clip.answer(a.kit.desk, event)
+        SELECTION_CLEAR => a.kit.clip.lost(a.kit.desk, event.word(40))
+        MAPPING => X.remap(mut event)
+        _ => {}
+    }
+}
+
+/// The event's position in design pixels.
+fn App.point(a: App, event: Event) -> (i32, i32) {
+    let pane = if a.in_settings(event) { a.settings.form.pane } else { a.popup.form.pane }
+    (pane.unpx(event.x()), pane.unpx(event.y()))
+}
+
+fn App.key(mut a: App, mut event: Event, down: bool) needs { Host } {
+    a.kit.desk.time = event.time()
+    let settings = a.in_settings(event)
+    if !(if settings { a.settings.form.pane.shown } else { a.popup.form.pane.shown }) { return }
+    if down {
+        let repeat = a.held == event.detail() && event.detail() != 0
+        a.held = event.detail()
+        // Without an input method any more, the keys come straight from here on.
+        if a.ime.check() { a.ime.enter(a.kit.desk, event.window()) }
+        let key = a.ime.read(a.kit.desk, mut event, repeat)
+        if a.kit.menu.open {
+            let choice = a.kit.menu.key(a.kit.desk, mut a.kit.fonts, key)
+            return a.chosen(choice)
+        }
+        if settings { a.settings.key(mut a.kit, key) } else { a.popup.key(mut a.kit, key) }
+    } else {
+        a.held = 0
+        let sym = X.keysym(a.kit.desk.d, event.detail(), 0, 0)
+        if settings { a.settings.key_up(mut a.kit, sym) } else { a.popup.key_up(mut a.kit, sym) }
+    }
+}
+
+/// Does what was chosen from the menu, as if its key had been pressed.
+fn App.chosen(mut a: App, choice: Option<Key>) needs { Host } {
+    let .Some(key) = choice else { return }
+    if a.settings.form.pane.shown { a.settings.key(mut a.kit, key) } else { a.popup.key(mut a.kit, key) }
+}
+
+fn App.button(mut a: App, event: Event, down: bool) needs { Host } {
+    a.kit.desk.time = event.time()
+    let settings = a.in_settings(event)
+    let (x, y) = a.point(event)
+    let button = event.detail()
+    if button > 3 {
+        if !down || button > 5 { return }
+        return a.wheel(event, if button == 4 { -1.0 } else { 1.0 })
+    }
+    if !down {
+        return if settings { a.settings.mouse_up(mut a.kit, x, y, button) } else { a.popup.mouse_up(mut a.kit, x, y, button) }
+    }
+    let last = a.clicks
+    let again = button == last.button && event.time() - last.time <= DOUBLE_CLICK && (x - last.x).abs() <= 5
+        && (y - last.y).abs() <= 5 && last.count < 3
+    a.clicks = Clicks { count: if again { last.count + 1 } else { 1 }, button, time: event.time(), x, y }
+    let shift = event.state() & SHIFT != 0
+    if settings { a.settings.mouse_down(mut a.kit, x, y, button, shift, a.clicks.count) } else {
+        a.popup.mouse_down(mut a.kit, x, y, button, shift, a.clicks.count)
+    }
+}
+
+/// Scrolls down by a number of notches, or a part of one.
+fn App.wheel(mut a: App, event: Event, notches: f64) needs { Host } {
+    let (x, y) = a.point(event)
+    if a.in_settings(event) { a.settings.wheel(x, y, notches) } else { a.popup.wheel(mut a.kit, x, y, notches) }
+}
+
+fn App.focus(mut a: App, event: Event, gained: bool) needs { Host } {
+    // Grabs come and go while menus and shortcuts are used. A child's or the pointer's focus is not ours.
+    let mode = event.int(40)
+    let detail = event.int(44)
+    if mode == 1 || mode == 2 || detail > 4 || detail == 2 { return }
+    if gained { a.ime.enter(a.kit.desk, event.window()) } else { a.ime.leave(event.window()) }
+    if a.in_settings(event) {
+        a.settings.form.pane.focused = gained && a.settings.form.pane.shown
+        a.settings.form.steady(mut a.kit)
+        a.settings.form.pane.touch(a.settings.form.pane.bounds())
+    } else if gained != a.popup.form.pane.focused {
+        a.popup.form.pane.focused = gained
+        if gained { a.popup.form.steady(mut a.kit) } else { a.popup.hide(mut a.kit) }
+    }
+}
+
+fn App.message(mut a: App, mut event: Event) needs { Host } {
+    if event.word(40) != a.kit.desk.atoms.protocols { return }
+    if event.word(56) == a.kit.desk.atoms.delete_window {
+        if a.in_settings(event) { a.settings.close(mut a.kit) } else { a.popup.hide(mut a.kit) }
+    }
+    if event.word(56) == a.kit.desk.atoms.ping {
+        event.words[4] = a.kit.desk.root
+        X.send(a.kit.desk.d, a.kit.desk.root, 0, 0x18_0000, mut event)
+    }
+}

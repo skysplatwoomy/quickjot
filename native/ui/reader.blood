@@ -1,0 +1,118 @@
+namespace ui
+
+/// A block of wrapped text that can be selected and copied but not changed.
+pub struct Reader {
+    pub text: str
+    pub width: i32
+    pub height: i32
+    /// Both ends of the selection, equal without one.
+    pub anchor: u64
+    pub caret: u64
+    priv layout: u64
+    priv lines: Vec<Line>
+}
+
+/// One line on screen. Vertical positions are whole pixels, which is how Qt stacks them.
+@derive(Copy)
+priv struct Line { from: u64, to: u64, x: i32, top: i32, bottom: i32, baseline: i32 }
+
+const FACE: Face = Face.Body
+
+pub fn Reader.new() -> Reader {
+    Reader { text: "", width: 0, height: 0, anchor: 0, caret: 0, layout: 0, lines: [] }
+}
+
+/// Lays out a text, or the same one for a new width.
+pub fn Reader.set(mut r: Reader, t: Type, text: str, width: i32) needs { Screen } {
+    if r.layout != 0 && r.width == width && r.text == text { return }
+    r.clear()
+    r.text = text.clone()
+    r.width = width
+    r.layout = t.layout(FACE)
+    Pango.set_text(r.layout, text, text.len().to_i32())
+    Pango.set_width(r.layout, width * 1024)
+    Pango.set_wrap(r.layout, 2)
+    let rows = Pango.rows(r.layout)
+    let bottom: i32 = 0
+    let more: i32 = 1
+    while more != 0 {
+        let line = Pango.row_line(rows)
+        let size = Extents {}
+        Pango.row_extents(rows, 0, mut size)
+        let from = Pango.line_start(line).to_u64()
+        let to = from + Pango.line_length(line).to_u64()
+        let top = bottom
+        bottom = top + (size.h + 512) / 1024
+        r.lines.push(Line {
+            from, to, x: size.x, top, bottom, baseline: top + (Pango.row_baseline(rows) - size.y + 512) / 1024,
+        })
+        // The last line of a paragraph gets the pixel that rounding took from the others.
+        if to >= text.len() || text.byte(to) == '\n' { bottom += 1 }
+        more = Pango.next_row(rows)
+    }
+    Pango.free_rows(rows)
+    // The text box is this much taller than its text.
+    r.height = bottom + 3
+}
+
+pub fn Reader.clear(mut r: Reader) needs { Screen } {
+    if r.layout != 0 { Pango.free(r.layout) }
+    r = Reader.new()
+}
+
+pub fn Reader.selected(r: Reader) -> str {
+    r.text[std.num.min(r.anchor, r.caret)..std.num.max(r.anchor, r.caret)].clone()
+}
+
+/// The offset nearest to a point, relative to the text's corner.
+pub fn Reader.at(r: Reader, x: i32, y: i32) -> u64 needs { Screen } {
+    if r.layout == 0 { return 0 }
+    let row: u64 = 0
+    while row + 1 < r.lines.len() && r.lines[row + 1].top <= y { row += 1 }
+    let index = Int {}
+    let trailing = Int {}
+    Pango.line_at_x(Pango.line(r.layout, row.to_i32()), x * 1024 - r.lines[row].x, mut index, mut trailing)
+    let at = index.value.to_u64()
+    for _ in 0..trailing.value {
+        at += 1
+        while at < r.text.len() && !r.text.is_char_boundary(at) { at += 1 }
+    }
+    at
+}
+
+pub fn Reader.select_word(mut r: Reader, at: u64) needs { Screen } {
+    let marks = Vec.filled(r.text.len() + 1, 0u8)
+    log_marks(r.layout, r.text, 0, mut marks)
+    let (from, to) = word_at(r.text, marks, at)
+    r.anchor = from
+    r.caret = to
+}
+
+/// Draws the lines that fall between `clip.y` and its bottom, with the text's corner at `x` and `y`.
+pub fn Reader.paint(r: Reader, p: Painter, x: i32, y: i32, clip: Rect) needs { Screen } {
+    let first = clip.y - y
+    let last = clip.bottom() - y
+    let from = std.num.min(r.anchor, r.caret)
+    let to = std.num.max(r.anchor, r.caret)
+    for i in 0..r.lines.len() {
+        let l = r.lines[i]
+        if l.bottom < first || l.top > last { continue }
+        let line = Pango.line(r.layout, i.to_i32())
+        let left = x.to_f64() + l.x.to_f64() / PANGO_SCALE
+        let baseline = (y + l.baseline).to_f64()
+        p.line_at(line, left, baseline, INK)
+        if from < l.to && to > l.from {
+            // The ranges already include where the line starts.
+            Cairo.save(p.cr)
+            p.ranges(
+                line, x.to_f64(), (y + l.top).to_f64(), std.num.max(from, l.from), std.num.min(to, l.to),
+                (l.bottom - l.top).to_f64(),
+            )
+            Cairo.clip(p.cr)
+            p.color(CHOSEN)
+            Cairo.paint(p.cr)
+            p.line_at(line, left, baseline, WHITE)
+            Cairo.restore(p.cr)
+        }
+    }
+}

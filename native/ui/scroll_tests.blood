@@ -1,0 +1,71 @@
+namespace ui
+
+test "only the rows in view are drawn" {
+    let s = Scroll { view: 359, content: 58 * 2000 }
+    assert s.rows(58, 2000) == (0, 7)
+    s.to(57)
+    assert s.rows(58, 2000) == (0, 8)
+    s.to(58)
+    assert s.rows(58, 2000) == (1, 8)
+    s.to(1_000_000)
+    assert s.at == 58 * 2000 - 359 && s.rows(58, 2000) == (1993, 2000)
+    assert Scroll { view: 359 }.rows(58, 0) == (0, 0)
+}
+
+test "a list that shrinks stays inside its new length" {
+    let s = Scroll { view: 100, content: 1000 }
+    s.to(900)
+    s.fit(100, 300)
+    assert s.at == 200
+    s.fit(100, 50)
+    assert s.at == 0 && !s.is_needed() && s.handle(Rect { h: 100, w: 8 }).is_empty()
+}
+
+test "revealing moves as little as it can" {
+    let s = Scroll { view: 100, content: 1000 }
+    s.reveal(50, 90)
+    assert s.at == 0
+    s.reveal(150, 208)
+    assert s.at == 108
+    s.reveal(58, 116)
+    assert s.at == 58
+}
+
+test "the handle reaches both ends of its track, and dragging it does the same" {
+    let track = Rect { x: 591, y: 172, w: 8, h: 359 }
+    let s = Scroll { view: 359, content: 58 * 2000 }
+    assert s.handle(track) == Rect { x: 591, y: 172, w: 8, h: 30 }
+    s.to(s.end())
+    assert s.handle(track).bottom() == track.bottom()
+    s.drag(track, track.y)
+    assert s.at == 0
+    s.drag(track, 4000)
+    assert s.at == s.end()
+}
+
+test "steps smaller than a pixel add up, and an end forgets them" {
+    let s = Scroll { view: 100, content: 1000 }
+    for _ in 0..4 { s.roll(0.25) }
+    assert s.at == 1
+    for _ in 0..10 { s.roll(1.5) }
+    assert s.at == 16
+    s.roll(- 0.5)
+    s.roll(- 0.5)
+    assert s.at == 15
+    s.roll(5000.75)
+    assert s.at == 900
+    s.roll(- 0.5)
+    s.roll(- 0.5)
+    assert s.at == 899
+}
+
+test "a press beside the handle moves a page, one on it holds it" {
+    let s = Scroll { view: 100, content: 1000 }
+    let bar = Rect { x: 0, y: 20, w: 8, h: 100 }
+    assert s.press(bar, 119) == -1 && s.at == 100
+    let handle = s.handle(bar)
+    assert s.press(bar, handle.y + 7) == 7 && s.at == 100
+    assert s.press(bar, 20) == -1 && s.at == 0
+    s.drag(bar, 20 + 100 - handle.h)
+    assert s.at == 900
+}

@@ -1,0 +1,59 @@
+namespace core
+
+/// What the bus sends back when the second of the two properties is `on`.
+fn bus_says(on: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("OK 2c212f9ce7e13b391b9128ad6b2f3269\r\n")
+    // The answer to Hello has five bytes of header fields, so three of padding, and a string.
+    out.push_bytes(['l', 2, 1, 1, 9, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    out.push_bytes([4, 0, 0, 0, ':', '1', '.', '5', 0])
+    for value in [0u8, if on { 1 } else { 0 }] {
+        out.push_bytes(['l', 2, 1, 1, 8, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0])
+        out.push_bytes([1, 'b', 0, 0, value, 0, 0, 0])
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn asked() -> Assist {
+    Assist { fd: -1, on: false, waiting: 2, serial: 0, incoming: std.bytes.Bytes.new(), inside: false }
+}
+
+test "the bus's answers are read however they are split" {
+    provide { Posix } {
+        for on in [false, true] {
+            let all = bus_says(on)
+            for size in [1u64, 7, 40, 1000] {
+                let a = asked()
+                let at: u64 = 0
+                while at < all.len() {
+                    let end = std.num.min(at + size, all.len())
+                    assert a.waiting > 0
+                    a.incoming.push_bytes(all[at..end])
+                    a.digest()
+                    at = end
+                }
+                assert a.waiting == 0 && a.on == on && a.incoming.is_empty()
+            }
+        }
+    }
+}
+
+test "an accessibility launcher that is not running means no" {
+    provide { Posix } {
+        let a = asked()
+        a.incoming.push_str("OK 0\r\n")
+        for _ in 0..2 { a.incoming.push_bytes(['l', 3, 1, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]) }
+        a.digest()
+        assert a.waiting == 0 && !a.on
+    }
+}
+
+test "a message is padded the way the bus reads it" {
+    let a = asked()
+    let out = std.bytes.Bytes.new()
+    a.call(mut out, "org.a11y.Bus", "/a", "b.c", "Get", ["one", "seven77"])
+    let fields = std.bytes.load_u32_le(out.view_of(), 12).to_u64()
+    let body = std.bytes.load_u32_le(out.view_of(), 4).to_u64()
+    // "one" takes 4 + 4 bytes and "seven77" 4 + 8.
+    assert body == 20 && out.len() == 16 + rounded_up(fields, 8) + body && a.serial == 1
+}

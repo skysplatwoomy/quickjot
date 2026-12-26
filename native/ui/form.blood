@@ -1,0 +1,308 @@
+namespace ui
+
+/// A window with buttons and text boxes. The popup and Settings both are one and add what is theirs.
+pub struct Form {
+    pub pane: Pane
+    pub controls: Controls
+    pub fields: Vec<Field>
+    /// What the held mouse button is doing to a button or a text box.
+    priv held: Held
+}
+
+@derive(Copy, Eq)
+priv enum Held { Nothing, Button, Text(u64), Words }
+
+/// What a press of the mouse came to. `Paste` asks for the primary selection where the caret now is.
+@derive(Copy, Eq)
+pub enum Hit { Outside, Inside, Paste }
+
+pub fn Form.new(move pane: Pane, move controls: Controls, move fields: Vec<Field>) -> Form {
+    Form { pane: move pane, controls: move controls, fields: move fields, held: .Nothing }
+}
+
+/// The text box with this name, or the number of boxes.
+priv fn Form.index(f: Form, id: Id) -> u64 {
+    for i in 0..f.fields.len() { if f.fields[i].id == id { return i } }
+    f.fields.len()
+}
+
+pub fn Form.is_field(f: Form, id: Id) -> bool { f.index(id) < f.fields.len() }
+
+/// The keyboard goes to a text box.
+pub fn Form.typing(f: Form) -> bool { f.is_field(f.controls.focus) }
+
+pub fn Form.rect(f: Form, id: Id) -> Rect { if f.is_field(id) { f.fields[f.index(id)].rect } else { f.controls.rect(id) } }
+
+/// Has a part of the window drawn again.
+pub fn Form.touch(mut f: Form, id: Id) { f.pane.touch(f.rect(id)) }
+
+/// Moves the keyboard focus. Coming by Tab selects what is in a text box.
+pub fn Form.focus(mut f: Form, mut kit: Kit, to: Id, by_tab: bool) needs { Host } {
+    let from = f.controls.focus
+    if from != to {
+        if f.is_field(from) {
+            let i = f.index(from)
+            let caret = f.fields[i].edit.caret
+            f.fields[i].edit.move_to(caret, false)
+        }
+        f.controls.focus = to
+        f.controls.down = .None
+        f.touch(from)
+        f.touch(to)
+        if by_tab && f.is_field(to) {
+            let i = f.index(to)
+            f.fields[i].edit.select_all()
+        }
+    }
+    f.steady(mut kit)
+}
+
+/// Shows the caret at once and starts its blink over.
+pub fn Form.steady(mut f: Form, mut kit: Kit) needs { Host } {
+    f.light(true)
+    if f.pane.shown && f.typing() { kit.timers.start(.Blink, BLINK) }
+}
+
+pub fn Form.light(mut f: Form, on: bool) { for field in mut f.fields { field.lit = on } }
+
+/// The other half of the caret's blink.
+pub fn Form.blink(mut f: Form, mut kit: Kit) needs { Host } {
+    if !f.pane.focused || !f.typing() { return }
+    let i = f.index(f.controls.focus)
+    f.light(!f.fields[i].lit)
+    f.pane.touch(f.fields[i].caret(kit.fonts))
+    kit.timers.start(.Blink, BLINK)
+}
+
+/// The next control that Tab would visit, or the one before. `other` tells whether something that is neither a button
+/// nor a text box can have the focus.
+pub fn Form.neighbour(f: Form, back: bool, other: (Id) -> bool) -> Id {
+    let order = f.controls.order
+    let at: u64 = order.find_index { id => id == f.controls.focus } ?? 0
+    for _ in order {
+        at = if back { (at + order.len() - 1) % order.len() } else { (at + 1) % order.len() }
+        let id = order[at]
+        if f.can_focus(id) || !f.is_field(id) && !f.controls.has(id) && other(id) { return id }
+    }
+    order[0]
+}
+
+pub fn Form.can_focus(f: Form, id: Id) -> bool {
+    if f.is_field(id) { f.fields[f.index(id)].shown } else { f.controls.shown(id) && f.controls.enabled(id) }
+}
+
+/// A key for the text box with the focus. Everything but `Enter` and `Paste` is dealt with on return.
+pub fn Form.type_key(mut f: Form, mut kit: Kit, key: Key) -> Did needs { Host } {
+    let i = f.index(f.controls.focus)
+    if key.wants_menu() {
+        f.menu(mut kit, i, true)
+        return .Nothing
+    }
+    let did = f.fields[i].key(kit.fonts, key)
+    if did is .Nothing | .Enter | .Paste { return did }
+    if did is .Copy | .Cut {
+        if !f.fields[i].edit.has_selection() { return .Nothing }
+        // A password can be cut away but not copied.
+        if !f.fields[i].masked { kit.clip.offer(kit.desk, false, f.fields[i].edit.selected()) }
+        if did is .Copy { return did }
+        f.fields[i].edit.remove_selection()
+    }
+    f.touch(f.controls.focus)
+    f.steady(mut kit)
+    if did is .Moved { .Moved } else { .Edited }
+}
+
+/// Pastes text into the box with the focus. Anything else is for the caller.
+pub fn Form.paste(mut f: Form, mut kit: Kit, primary: bool) -> Pasted needs { Host } {
+    if !f.typing() { return .Nothing }
+    let got = kit.clip.take(kit.desk, primary)
+    if got is .Text(text) { f.insert(mut kit, text) }
+    got
+}
+
+pub fn Form.insert(mut f: Form, mut kit: Kit, text: str) needs { Host } {
+    let i = f.index(f.controls.focus)
+    f.fields[i].edit.insert(text)
+    f.touch(f.controls.focus)
+    f.steady(mut kit)
+}
+
+/// Shows what an input method is composing at the caret, if the keyboard is with this window.
+pub fn Form.compose(mut f: Form, mut kit: Kit, text: str, caret: u64) needs { Host } {
+    for i in 0..f.fields.len() {
+        let here = f.pane.focused && f.fields[i].id == f.controls.focus
+        if here || !f.fields[i].preedit.is_empty() {
+            // What is composed replaces the selection.
+            if here && !text.is_empty() { f.fields[i].edit.remove_selection() }
+            f.fields[i].preedit = if here { text.clone() } else { "" }
+            f.fields[i].preedit_caret = if here { caret } else { 0 }
+            f.touch(f.fields[i].id)
+        }
+    }
+    f.steady(mut kit)
+}
+
+/// The left end of the caret's baseline in device pixels, for an input method's list of candidates.
+pub fn Form.spot(mut f: Form, kit: Kit) -> Option<(i32, i32)> needs { Host } {
+    if !f.pane.focused || !f.typing() { return .None }
+    let i = f.index(f.controls.focus)
+    let caret = f.fields[i].caret(kit.fonts)
+    .Some((f.pane.px(caret.x), f.pane.px(caret.bottom())))
+}
+
+/// A key for the button with the focus: the space bar presses it, the arrows go to the next one.
+pub fn Form.button_key(mut f: Form, mut kit: Kit, key: Key, other: (Id) -> bool) needs { Host } {
+    match key.sym {
+        K_SPACE => {
+            if key.repeat { return }
+            f.controls.down = f.controls.focus
+            f.controls.by_key = true
+            f.touch(f.controls.focus)
+        }
+        K_LEFT | K_UP | K_RIGHT | K_DOWN => {
+            let to = f.neighbour(key.sym == K_LEFT || key.sym == K_UP, other)
+            f.focus(mut kit, to, true)
+        }
+        _ => {}
+    }
+}
+
+/// The button that a released key pressed, or none.
+pub fn Form.key_up(mut f: Form, sym: u64) -> Id {
+    if sym != K_SPACE || !f.controls.by_key { return .None }
+    let id = f.controls.down
+    f.controls.down = .None
+    f.controls.by_key = false
+    f.touch(id)
+    id
+}
+
+/// `clicks` counts presses in quick succession on the same spot.
+pub fn Form.mouse_down(mut f: Form, mut kit: Kit, x: i32, y: i32, button: u32, shift: bool, clicks: u32) -> Hit
+    needs { Host } {
+    for i in 0..f.fields.len() {
+        if !f.fields[i].shown || !f.fields[i].rect.contains(x, y) { continue }
+        f.focus(mut kit, f.fields[i].id, false)
+        if button == 3 {
+            f.menu(mut kit, i, false)
+            return .Inside
+        }
+        f.touch(f.fields[i].id)
+        return f.press_text(kit, i, x, button, shift, clicks)
+    }
+    let id = f.controls.at(x, y)
+    if id == .None { return .Outside }
+    if button != 1 || !f.controls.enabled(id) { return .Inside }
+    f.focus(mut kit, id, false)
+    f.controls.down = id
+    f.controls.by_key = false
+    f.held = .Button
+    f.touch(id)
+    .Inside
+}
+
+/// Opens the menu of a text box, under the caret or at the pointer.
+priv fn Form.menu(mut f: Form, mut kit: Kit, i: u64, at_caret: bool) needs { Host } {
+    let edit = f.fields[i].edit
+    let offers = Offers {
+        undo: edit.can_undo(), redo: edit.can_redo(), selected: edit.has_selection(),
+        rest: edit.selected().len() < edit.text.len(), paste: X.owner(kit.desk.d, kit.desk.atoms.clipboard) != 0,
+        plain: !f.fields[i].masked,
+    }
+    let at: Option<(i32, i32)> = if at_caret && f.spot(kit) is .Some((x, y)) { .Some(f.pane.on_screen(kit.desk, x, y)) } else { .None }
+    kit.menu.show(mut kit.desk, mut kit.fonts, offers, true, at)
+}
+
+priv fn Form.press_text(mut f: Form, kit: Kit, i: u64, x: i32, button: u32, shift: bool, clicks: u32) -> Hit needs { Host } {
+    let at = f.fields[i].at(kit.fonts, x)
+    if button == 2 {
+        f.fields[i].edit.move_to(at, false)
+        return .Paste
+    }
+    f.held = .Text(i)
+    if clicks == 3 {
+        f.fields[i].edit.select_all()
+    } else if clicks == 2 {
+        f.fields[i].select_word(kit.fonts, at)
+        f.held = .Words
+    } else {
+        f.fields[i].edit.move_to(at, shift)
+    }
+    .Inside
+}
+
+/// Follows the pointer. True while a button or a text box holds on to it.
+pub fn Form.mouse_move(mut f: Form, mut kit: Kit, x: i32, y: i32) -> bool needs { Host } {
+    match f.held {
+        .Nothing => return false
+        .Button => f.hover(mut kit, f.controls.at(x, y))
+        .Text(i) => {
+            let at = f.fields[i].at(kit.fonts, x)
+            if at != f.fields[i].edit.caret {
+                f.fields[i].edit.move_to(at, true)
+                f.touch(f.fields[i].id)
+            }
+        }
+        .Words => {}
+    }
+    true
+}
+
+/// The button that was pressed with this click, or none.
+pub fn Form.mouse_up(mut f: Form, mut kit: Kit, x: i32, y: i32) -> Id needs { Host } {
+    let held = f.held
+    f.held = .Nothing
+    if held is .Button {
+        let id = f.controls.down
+        f.controls.down = .None
+        f.touch(id)
+        return if f.controls.at(x, y) == id { id } else { .None }
+    }
+    if held is .Text(_) | .Words && f.typing() {
+        let i = f.index(f.controls.focus)
+        let text = if f.fields[i].masked { "" } else { f.fields[i].edit.selected() }
+        if !text.is_empty() { kit.clip.offer(kit.desk, true, text) }
+    }
+    .None
+}
+
+/// The pointer is over a button, or over none.
+pub fn Form.hover(mut f: Form, mut kit: Kit, id: Id) needs { Host } {
+    if id == f.controls.hover { return }
+    f.touch(f.controls.hover)
+    f.touch(id)
+    f.controls.hover = id
+    kit.tip.set(kit.desk, mut kit.timers, if f.held is .Nothing { f.controls.tip(id) } else { "" })
+}
+
+/// The pointer is over text that can be selected.
+pub fn Form.over_field(f: Form, x: i32, y: i32) -> bool {
+    for field in f.fields { if field.shown && field.rect.contains(x, y) { return true } }
+    false
+}
+
+/// Lets go of everything, as the window leaves the screen.
+pub fn Form.rest(mut f: Form, mut kit: Kit) needs { Host } {
+    f.pane.hide(kit.desk)
+    kit.menu.close(kit.desk)
+    kit.tip.set(kit.desk, mut kit.timers, "")
+    kit.timers.stop(.Blink)
+    kit.timers.stop(.Drag)
+    f.light(true)
+    f.held = .Nothing
+    f.touch(f.controls.hover)
+    f.touch(f.controls.down)
+    f.controls.hover = .None
+    f.controls.down = .None
+}
+
+/// The control that shows the keyboard focus. The popup only shows up to be typed in, so it never looks unfocused.
+pub fn Form.focused(f: Form) -> Id { if f.pane.focused || f.pane.role is .Popup { f.controls.focus } else { .None } }
+
+pub fn Form.paint(mut f: Form, p: Painter, mut fonts: Type, damage: Rect) needs { Host } {
+    let focus = f.focused()
+    for i in 0..f.fields.len() {
+        if f.fields[i].shown && f.fields[i].rect.overlaps(damage) { f.fields[i].paint(p, mut fonts, focus == f.fields[i].id) }
+    }
+    f.controls.paint(p, mut fonts, focus, damage)
+}

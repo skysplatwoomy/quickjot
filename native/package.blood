@@ -1,0 +1,24 @@
+Package {
+    name: "quickjot"
+    entry: "quickjot.main"
+    ffi: Ffi {
+        symbols: [
+            // core
+            "sqlite3_*", "memcpy", "setlocale", "nl_langinfo", "socket", "setsockopt", "connect", "bind", "listen",
+            "accept4", "open", "read", "write", "ftruncate", "close", "fstat", "stat", "lstat", "chmod", "umask", "unlink",
+            "mkdir", "flock", "usleep", "epoll_create1", "epoll_ctl", "epoll_wait", "getuid", "getpid", "getpwuid", "strdup",
+            "getenv", "readlink", "execv", "socketpair", "send", "recv", "timerfd_create", "timerfd_settime", "posix_spawn",
+            "posix_spawn_file_actions_init", "posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_destroy",
+            "waitpid", "kill", "dlsym",
+            // ui
+            "X*", "cairo_*", "pango_*", "g_*", "quickjot_*", "strlen", "poll", "dlopen", "@indirect",
+        ]
+        linux: Link {
+            lib_dirs: ["stubs"]
+            libs: [
+                "sqlite3", "X11", "Xext", "Xfixes", "Xrandr", "cairo", "pangocairo-1.0", "pango-1.0", "gobject-2.0",
+                "glib-2.0",
+            ]
+        }
+    }
+}

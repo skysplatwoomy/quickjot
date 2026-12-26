@@ -1,0 +1,455 @@
+namespace ui
+
+/// The settings window: the connection to Notion and the ideas that wait for it.
+pub struct Settings {
+    pub form: Form
+    /// The shortcut that opens the popup, as text.
+    hotkey: str
+    /// A connection is being checked.
+    busy: bool
+    /// What the worker complained about last, and the line that shows. They differ until the worker speaks again.
+    error: str
+    problem: str
+    /// The database link was typed by hand.
+    own_link: bool
+    items: Vec<core.Waiting>
+    /// Where each item starts in the list, and where the last one ends.
+    tops: Vec<i32>
+    list: Scroll
+    list_rect: Rect
+    current: u64
+    /// Where on the scrollbar's handle the mouse holds it, or -1.
+    grip: i32
+    /// The rows of text that `arrange` placed.
+    heading: Rect
+    about: i32
+    trouble: i32
+    rule: i32
+    count: Rect
+}
+
+const TOKEN: u64 = 0
+const LINK: u64 = 1
+const PORTAL: str = "https://app.notion.com/developers/connections"
+/// The space around the content, and between its rows.
+const SIDE: i32 = 24
+const GUTTER: i32 = 11
+const NARROWEST: i32 = 430
+
+pub fn Settings.new(hotkey: str) -> Settings {
+    let buttons: Vec<Button> = [
+        Button.new(.Site, .Flat, "Open inbox ↗", .None, ""),
+        Button.new(.Portal, .Flat, "Notion developer portal ↗", .None, ""),
+        Button.new(.Disconnect, .Flat, "Disconnect", .None, ""),
+        Button.new(.Connect, .Primary, "Connect", .None, ""),
+        Button.new(.Retry, .Flat, "Retry now", .None, ""),
+        Button.new(.Quit, .Flat, "Quit Quickjot", .None, ""),
+        Button.new(.CopyIdea, .Flat, "Copy idea", .None, ""),
+        Button.new(.Close, .Plain, "Done", .None, ""),
+    ]
+    let order: Vec<Id> = [
+        Id.Site, .Token, .Link, .Portal, .Disconnect, .Connect, .Retry, .Waiting, .Quit, .CopyIdea, .Close,
+    ]
+    let fields: Vec<Field> = [
+        Field.new(.Token, .Body, "Internal connection token", true),
+        Field.new(.Link, .Body, "Database link  ·  optional for a single inbox", true),
+    ]
+    fields[TOKEN].masked = true
+    let pane = Pane.new(.Dialog, c"Quickjot settings")
+    pane.w = 490
+    pane.h = 480
+    let form = Form.new(move pane, Controls.new(move buttons, move order, .Token), move fields)
+    Settings {
+        form: move form,
+        hotkey: if hotkey.is_empty() { "Set a shortcut for quickjot" } else { hotkey.clone() },
+        busy: false, error: "", problem: "", own_link: false, items: [], tops: [0], list: Scroll {}, list_rect: Rect {},
+        current: 0, grip: -1, heading: Rect {}, about: 0, trouble: 0, rule: 0, count: Rect {},
+    }
+}
+
+/// Opens the window, or brings it to the front.
+pub fn Settings.present(mut s: Settings, mut kit: Kit) needs { Host } {
+    if !s.form.pane.shown {
+        kit.desk.refresh()
+        s.form.controls.focus = if kit.link.looks_connected() { .Site } else { .Token }
+    }
+    s.lay_out(mut kit)
+    s.focus(mut kit, if kit.link.looks_connected() { s.form.controls.focus } else { .Token }, false)
+    s.paint(mut kit)
+    s.form.pane.show(kit.desk, .None)
+}
+
+/// Closes the window. A token that was typed in does not stay in memory.
+pub fn Settings.close(mut s: Settings, mut kit: Kit) needs { Host } {
+    if !s.form.pane.shown { return }
+    s.form.fields[TOKEN].set("")
+    s.form.rest(mut kit)
+    s.grip = -1
+}
+
+/// The connection or the queue changed.
+pub fn Settings.refresh(mut s: Settings, mut kit: Kit) needs { Host } {
+    let link = kit.link
+    if link.state == "connected" || link.state == "failed" {
+        s.busy = false
+        if link.state == "connected" { s.form.fields[TOKEN].set("") }
+    }
+    if !link.url.is_empty() && (link.state == "connected" || !s.own_link) && s.form.fields[LINK].edit.text != link.url {
+        s.form.fields[LINK].set(link.url.clone())
+        s.own_link = false
+    }
+    if link.state == "failed" || !link.error.is_empty() {
+        s.error = link.error.clone()
+    } else if settled(link.state) && (link.connected || s.form.fields[TOKEN].edit.text.is_empty()) {
+        s.error = ""
+    }
+    s.problem = s.error.clone()
+    if s.form.pane.shown { s.lay_out(mut kit) }
+}
+
+priv fn Settings.lay_out(mut s: Settings, mut kit: Kit) needs { Host } {
+    s.load(kit)
+    s.arrange(mut kit)
+    s.keep_focus(mut kit)
+}
+
+priv fn Settings.focus(mut s: Settings, mut kit: Kit, to: Id, by_tab: bool) needs { Host } {
+    s.form.focus(mut kit, to, by_tab)
+    // The form does not know the list, which shows the focus too.
+    s.form.pane.touch(s.list_rect)
+}
+
+/// Moves the focus on from something that is no longer there, like Qt.
+priv fn Settings.keep_focus(mut s: Settings, mut kit: Kit) needs { Host } {
+    if s.can_focus(s.form.controls.focus) { return }
+    let next = s.neighbour(false)
+    s.focus(mut kit, next, false)
+}
+
+priv fn settled(state: str) -> bool { state == "connected" || state == "ready" || state == "syncing" }
+
+/// Reads the queue again.
+priv fn Settings.load(mut s: Settings, kit: Kit) needs { Host } {
+    let items = kit.store.pending() catch {
+        core.Problem { text } => {
+            s.problem = text
+            return
+        }
+    }
+    if items == s.items { return }
+    s.items = move items
+    s.current = 0
+    s.list.at = 0
+    s.tops.clear()
+}
+
+priv fn Settings.can_focus(s: Settings, id: Id) -> bool { s.form.can_focus(id) || id == .Waiting && !s.items.is_empty() }
+
+priv fn Settings.neighbour(s: Settings, back: bool) -> Id { s.form.neighbour(back) { id => s.can_focus(id) } }
+
+/// Puts everything in its place. The window grows when it has to, and never shrinks.
+priv fn Settings.arrange(mut s: Settings, mut kit: Kit) needs { Host } {
+    let pane = s.form.pane
+    let w = std.num.max(pane.w, NARROWEST)
+    let right = w - SIDE
+    let wide = w - SIDE * 2
+    let connected = kit.link.looks_connected()
+    let waiting = !s.items.is_empty()
+    for id in [Id.Portal, Id.Connect] { s.form.controls.show(id, !connected) }
+    for i in [TOKEN, LINK] { s.form.fields[i].shown = !connected }
+    s.form.controls.show(.Disconnect, connected)
+    s.form.controls.show(.Site, !kit.link.url.is_empty())
+    s.form.controls.show(.Retry, waiting || !s.error.is_empty())
+    s.form.controls.show(.CopyIdea, waiting)
+    s.form.controls.enable(.Connect, !s.busy)
+    s.form.controls.name(.Connect, if s.busy { "Checking…" } else { "Connect" })
+    let y: i32 = 76
+    s.heading = Rect { x: SIDE, y, w: wide, h: s.row(mut kit, .Site, y, right) }
+    y = s.heading.bottom() + GUTTER
+    s.about = y
+    y += kit.fonts.wrapped(.Hint, about(connected), wide).h + GUTTER
+    if connected {
+        s.flat(mut kit, .Disconnect, SIDE, y)
+        y += 32 + GUTTER
+    } else {
+        for i in [TOKEN, LINK] {
+            s.form.fields[i].rect = Rect { x: SIDE, y, w: wide, h: 42 }
+            y += 42 + GUTTER
+        }
+        s.flat(mut kit, .Portal, SIDE, y + 2)
+        let connect = s.form.controls.width(.Connect, mut kit.fonts)
+        s.form.controls.place(.Connect, Rect { x: right - connect, y, w: connect, h: 36 })
+        y += 36 + GUTTER
+    }
+    s.trouble = y
+    if !s.problem.is_empty() { y += kit.fonts.wrapped(.Hint, s.problem, wide).h + GUTTER }
+    s.rule = y
+    y += 1 + GUTTER
+    s.count = Rect { x: SIDE, y, w: wide, h: s.row(mut kit, .Retry, y, right) }
+    y = s.count.bottom() + GUTTER
+    // The list is at least this tall. Without one there is a line of text.
+    let least = y + (if waiting { 88 + GUTTER } else { 18 }) + GUTTER + 36 + 22
+    let h = std.num.max(pane.h, least)
+    s.form.pane.least = (NARROWEST, least)
+    s.form.pane.size(kit.desk, w, h)
+    let foot = h - 22 - 36
+    let close = s.form.controls.width(.Close, mut kit.fonts)
+    s.form.controls.place(.Close, Rect { x: right - close, y: foot, w: close, h: 36 })
+    let _ = s.row(mut kit, .CopyIdea, foot + 2, right - close - GUTTER)
+    s.flat(mut kit, .Quit, SIDE, foot + 2)
+    s.list_rect = Rect { x: SIDE, y, w: wide, h: if waiting { foot - GUTTER - y } else { 0 } }
+    s.measure(mut kit)
+    s.form.pane.touch(s.form.pane.bounds())
+}
+
+/// Places a flat button with its right edge at `right`. Returns how tall that makes its row.
+priv fn Settings.row(mut s: Settings, mut kit: Kit, id: Id, y: i32, right: i32) -> i32 needs { Host } {
+    if !s.form.controls.shown(id) { return 20 }
+    let w = s.form.controls.width(id, mut kit.fonts)
+    s.flat(mut kit, id, right - w, y)
+    32
+}
+
+priv fn Settings.flat(mut s: Settings, mut kit: Kit, id: Id, x: i32, y: i32) needs { Host } {
+    let w = s.form.controls.width(id, mut kit.fonts)
+    s.form.controls.place(id, Rect { x, y, w, h: 32 })
+}
+
+priv fn about(connected: bool) -> str {
+    if connected { "New ideas go to your inbox as soon as you’re online." } else {
+        "Give a Notion connection read, insert and update access to your inbox. Ideas stay on this device until you connect."
+    }
+}
+
+/// Works out the height of every item, first without room for a scrollbar.
+priv fn Settings.measure(mut s: Settings, mut kit: Kit) needs { Host } {
+    if s.items.is_empty() { return }
+    let inside = s.list_rect.inset(10)
+    for bar in [0i32, BAR] {
+        s.tops.clear()
+        s.tops.push(0)
+        let y: i32 = 0
+        for item in s.items {
+            y += kit.fonts.wrapped(.Body, line_for(item), inside.w - bar - 6).h + 14
+            s.tops.push(y)
+        }
+        s.list.fit(inside.h, y)
+        if !s.list.is_needed() { return }
+    }
+}
+
+priv fn line_for(item: core.Waiting) -> str { "${item.label}    ${item.body}" }
+
+/// The list without its border and its scrollbar.
+priv fn Settings.view(s: Settings) -> Rect {
+    let inside = s.list_rect.inset(10)
+    Rect { w: if s.list.is_needed() { inside.w - BAR } else { inside.w }, ..inside }
+}
+
+pub fn Settings.paint(mut s: Settings, mut kit: Kit) needs { Host } {
+    let damage = s.form.pane.damage
+    if damage.is_empty() || s.form.pane.window == 0 { return }
+    let p = s.form.pane.painter()
+    p.fill(damage, SHEET)
+    let right = s.form.pane.w - SIDE
+    let wide = right - SIDE
+    if damage.y < s.heading.y {
+        p.glyph(.Mark, SIDE, 22, 30)
+        p.text(kit.fonts.line(.Title, "Quickjot"), 65, Face.Title.baseline(22, 31), INK)
+        let hint = kit.fonts.line(.Hint, s.hotkey)
+        p.text(hint, right - hint.w, Face.Hint.baseline(22, 32), SOFT)
+        p.fill(Rect { x: SIDE, y: 64, w: wide, h: 1 }, RULE)
+    }
+    let connected = kit.link.looks_connected()
+    p.heading(mut kit.fonts, if connected { "Notion connected" } else { "Connect Notion" }, s.heading)
+    p.lines(kit.fonts.wrapped(.Hint, about(connected), wide), SIDE, s.about, 0, false, SOFT)
+    if !s.problem.is_empty() { p.lines(kit.fonts.wrapped(.Hint, s.problem, wide), SIDE, s.trouble, 0, false, ALARM) }
+    p.fill(Rect { x: SIDE, y: s.rule, w: wide, h: 1 }, RULE)
+    let count = kit.link.count
+    p.heading(mut kit.fonts, if count > 0 { "On this device  ·  $count pending" } else { "On this device" }, s.count)
+    if s.items.is_empty() {
+        p.text(kit.fonts.line(.Hint, "No ideas waiting to sync."), SIDE, s.list_rect.y + Face.Hint.ascent(), SOFT)
+    } else if s.list_rect.overlaps(damage) {
+        s.paint_list(p, mut kit)
+    }
+    s.form.paint(p, mut kit.fonts, damage)
+    s.form.pane.present(kit.desk)
+}
+
+priv fn Painter.heading(p: Painter, mut fonts: Type, text: str, row: Rect) needs { Host } {
+    p.text(fonts.line(.Strong, text), row.x, Face.Strong.baseline(row.y, row.h), INK)
+}
+
+priv fn Settings.paint_list(mut s: Settings, p: Painter, mut kit: Kit) needs { Host } {
+    let focused = s.form.focused() == .Waiting
+    p.box(s.list_rect, 8.0, .Some(WELL), .Some(if focused { FOCUS } else { EDGE }))
+    let view = s.view()
+    p.clip(view)
+    for i in 0..s.items.len() {
+        let r = Rect { x: view.x, y: view.y + s.tops[i] - s.list.at, w: view.w, h: s.tops[i + 1] - s.tops[i] }
+        if !r.overlaps(view) { continue }
+        let chosen = i == s.current
+        if chosen { p.fill(r, CHOSEN) }
+        let text = kit.fonts.wrapped(.Body, line_for(s.items[i]), view.w - 6)
+        p.lines(text, r.x + 3, r.y + 7, 0, false, if chosen { WHITE } else { INK })
+        if chosen && focused {
+            // Fusion's focus frame lies over the row.
+            p.fill(r, Color { rgb: 0x337871, alpha: 0.113 })
+            p.frame(r, rgb(0x2f6157))
+        }
+    }
+    p.restore()
+    p.box(s.list.handle(track(s.list_rect.inset(10))), 4.0, .Some(BAR_COLOR), .None)
+}
+
+priv fn Painter.frame(p: Painter, r: Rect, c: Color) needs { Host } {
+    p.fill(Rect { h: 1, ..r }, c)
+    p.fill(Rect { y: r.bottom() - 1, h: 1, ..r }, c)
+    p.fill(Rect { w: 1, ..r }, c)
+    p.fill(Rect { x: r.right() - 1, w: 1, ..r }, c)
+}
+
+priv fn Settings.press(mut s: Settings, mut kit: Kit, id: Id) needs { Host } {
+    match id {
+        .Site => { let _ = open_link(kit.link.url) }
+        .Portal => { let _ = open_link(PORTAL) }
+        .Connect => s.connect(mut kit)
+        .Disconnect => kit.worker.send(.Disconnect)
+        .Retry => kit.worker.send(.Retry)
+        .CopyIdea => s.copy_idea(mut kit)
+        .Close => s.close(mut kit)
+        .Quit => kit.next = .Quit
+        _ => {}
+    }
+}
+
+/// Hands the token to the worker, which checks it with Notion and stores it in the keyring.
+priv fn Settings.connect(mut s: Settings, mut kit: Kit) needs { Host } {
+    if s.busy { return }
+    if s.form.fields[TOKEN].edit.text.trim().is_empty() {
+        s.problem = "Paste the connection token first."
+        s.focus(mut kit, .Token, false)
+    } else {
+        s.busy = true
+        let (token, link) = (s.form.fields[TOKEN].edit.text.clone(), s.form.fields[LINK].edit.text.clone())
+        kit.worker.send(.Connect { token: move token, link: move link })
+    }
+    s.arrange(mut kit)
+    s.keep_focus(mut kit)
+}
+
+priv fn Settings.copy_idea(mut s: Settings, mut kit: Kit) needs { Host } {
+    if s.current < s.items.len() { kit.clip.offer(kit.desk, false, s.items[s.current].body) }
+}
+
+pub fn Settings.key(mut s: Settings, mut kit: Kit, key: Key) needs { Host } {
+    if key.is_bare() && key.sym == K_ESCAPE { return s.close(mut kit) }
+    if key.sym == K_TAB || key.sym == K_BACK_TAB {
+        let next = s.neighbour(key.sym == K_BACK_TAB || key.shift())
+        return s.focus(mut kit, next, true)
+    }
+    if s.form.typing() { return s.type_key(mut kit, key) }
+    if s.form.controls.focus == .Waiting { return s.list_key(mut kit, key) }
+    let waiting = !s.items.is_empty()
+    s.form.button_key(mut kit, key) { id => id == .Waiting && waiting }
+    s.form.pane.touch(s.list_rect)
+}
+
+priv fn Settings.type_key(mut s: Settings, mut kit: Kit, key: Key) needs { Host } {
+    match s.form.type_key(mut kit, key) {
+        .Enter => s.connect(mut kit)
+        .Paste => s.paste(mut kit, false)
+        .Edited => s.edited()
+        _ => {}
+    }
+}
+
+priv fn Settings.edited(mut s: Settings) { if s.form.controls.focus == .Link { s.own_link = true } }
+
+priv fn Settings.paste(mut s: Settings, mut kit: Kit, primary: bool) needs { Host } {
+    if s.form.paste(mut kit, primary) is .Text(_) { s.edited() }
+}
+
+priv fn Settings.list_key(mut s: Settings, mut kit: Kit, key: Key) needs { Host } {
+    let last = std.num.max(s.items.len(), 1) - 1
+    match key.sym {
+        K_UP => s.select(if s.current > 0 { s.current - 1 } else { 0 })
+        K_DOWN => s.select(s.current + 1)
+        K_PAGE_UP => s.select(s.item_at(s.tops[s.current] - s.list.view) ?? 0)
+        K_PAGE_DOWN => s.select(s.item_at(s.tops[s.current] + s.list.view) ?? last)
+        K_HOME => s.select(0)
+        K_END => s.select(last)
+        _ => if key.is_command('c') || key.control() && key.sym == K_INSERT { s.copy_idea(mut kit) }
+    }
+}
+
+/// The item at a height in the list's content.
+priv fn Settings.item_at(s: Settings, y: i32) -> Option<u64> {
+    if y < 0 { return .None }
+    for i in 0..s.items.len() { if y < s.tops[i + 1] { return .Some(i) } }
+    .None
+}
+
+priv fn Settings.select(mut s: Settings, item: u64) {
+    if s.items.is_empty() { return }
+    s.current = std.num.min(item, s.items.len() - 1)
+    s.list.reveal(s.tops[s.current], s.tops[s.current + 1])
+    s.form.pane.touch(s.list_rect)
+}
+
+pub fn Settings.key_up(mut s: Settings, mut kit: Kit, sym: u64) needs { Host } {
+    let id = s.form.key_up(sym)
+    if id != .None { s.press(mut kit, id) }
+}
+
+pub fn Settings.mouse_down(mut s: Settings, mut kit: Kit, x: i32, y: i32, button: u32, shift: bool, clicks: u32)
+    needs { Host } {
+    kit.tip.set(kit.desk, mut kit.timers, "")
+    // The list shows whether it has the focus, which a press may take from it.
+    if s.form.controls.focus == .Waiting { s.form.pane.touch(s.list_rect) }
+    match s.form.mouse_down(mut kit, x, y, button, shift, clicks) {
+        .Paste => return s.paste(mut kit, true)
+        .Inside => return
+        .Outside => if button != 1 || s.items.is_empty() || !s.list_rect.contains(x, y) { return }
+    }
+    s.focus(mut kit, .Waiting, false)
+    let view = s.view()
+    if view.contains(x, y) {
+        if s.item_at(y - view.y + s.list.at) is .Some(item) { s.select(item) }
+    } else if x >= view.right() && s.list.is_needed() {
+        s.grip = s.list.press(track(s.list_rect.inset(10)), y)
+    }
+    s.form.pane.touch(s.list_rect)
+}
+
+pub fn Settings.mouse_move(mut s: Settings, mut kit: Kit, x: i32, y: i32) needs { Host } {
+    if s.form.mouse_move(mut kit, x, y) { return }
+    if s.grip >= 0 {
+        s.list.drag(track(s.list_rect.inset(10)), y - s.grip)
+        s.form.pane.touch(s.list_rect)
+        return
+    }
+    let id = s.form.controls.at(x, y)
+    s.form.hover(mut kit, id)
+    s.form.pane.point(kit.desk, if id != .None { HAND } else if s.form.over_field(x, y) { BEAM } else { ARROW })
+}
+
+pub fn Settings.mouse_up(mut s: Settings, mut kit: Kit, x: i32, y: i32, button: u32) needs { Host } {
+    if button != 1 { return }
+    s.grip = -1
+    let id = s.form.mouse_up(mut kit, x, y)
+    if id != .None { s.press(mut kit, id) }
+}
+
+/// Scrolls the list by a number of wheel notches, or a part of one.
+pub fn Settings.wheel(mut s: Settings, x: i32, y: i32, notches: f64) {
+    if s.items.is_empty() || !s.list_rect.contains(x, y) { return }
+    s.list.roll(notches * 102.0)
+    s.form.pane.touch(s.list_rect)
+}
+
+/// The person or the window manager gave the window another size, in device pixels.
+pub fn Settings.resized(mut s: Settings, mut kit: Kit, w: i32, h: i32) needs { Host } {
+    if !s.form.pane.follow(kit.desk, w, h) { return }
+    s.arrange(mut kit)
+}

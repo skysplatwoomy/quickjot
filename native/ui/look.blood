@@ -1,0 +1,106 @@
+namespace ui
+
+/// The colours of the design.
+pub const INK: Color = Color { rgb: 0xedf1f7, alpha: 1.0 }
+pub const WHITE: Color = Color { rgb: 0xffffff, alpha: 1.0 }
+/// Entries that cannot be chosen now.
+pub const DIM: Color = Color { rgb: 0x59626f, alpha: 1.0 }
+pub const FAINT: Color = Color { rgb: 0x909bad, alpha: 1.0 }
+pub const SOFT: Color = Color { rgb: 0xaeb9c7, alpha: 1.0 }
+pub const AMBER: Color = Color { rgb: 0xffda97, alpha: 1.0 }
+pub const ALARM: Color = Color { rgb: 0xffbe9f, alpha: 1.0 }
+pub const CARD: Color = Color { rgb: 0x191e27, alpha: 1.0 }
+pub const CARD_EDGE: Color = Color { rgb: 0x404751, alpha: 1.0 }
+pub const RULE: Color = Color { rgb: 0x303742, alpha: 1.0 }
+pub const SHEET: Color = Color { rgb: 0x161b23, alpha: 1.0 }
+/// Text boxes and the pending list.
+pub const WELL: Color = Color { rgb: 0x11161e, alpha: 1.0 }
+pub const EDGE: Color = Color { rgb: 0x3b4552, alpha: 1.0 }
+pub const FOCUS: Color = Color { rgb: 0x75cfaf, alpha: 1.0 }
+pub const CHOSEN: Color = Color { rgb: 0x336b60, alpha: 1.0 }
+
+/// The kinds of button.
+@derive(Copy, Eq)
+pub enum Look { Primary, Plain, Flat, Status, Inbox }
+
+/// Every control that can have the keyboard focus. The windows list theirs in tab order.
+@derive(Copy, Eq)
+pub enum Id {
+    None, Idea, Send, Remove, Inbox, Status, Options, Search, Open, Done, Shots, Refresh, Rows, More, External, Back,
+    Mark, Copy, Visit, Detail, Site, Token, Link, Portal, Disconnect, Connect, Retry, Waiting, Quit, CopyIdea, Close,
+}
+
+pub struct Button {
+    pub id: Id
+    pub look: Look
+    pub rect: Rect
+    pub text: str
+    pub glyph: Option<Glyph>
+    pub tip: str
+    pub shown: bool
+    pub enabled: bool
+    pub checked: bool
+}
+
+pub fn Button.new(id: Id, look: Look, text: str, glyph: Option<Glyph>, tip: str) -> Button {
+    Button {
+        id, look, rect: Rect {}, text: text.clone(), glyph, tip: tip.clone(), shown: true, enabled: true, checked: false,
+    }
+}
+
+priv fn Look.face(look: Look) -> Face {
+    match look { .Primary => .Strong, .Plain => .Body, .Status => .Small, .Flat | .Inbox => .Hint }
+}
+
+/// Border and padding on one side.
+priv fn Look.margin(look: Look) -> i32 {
+    match look { .Primary | .Plain => 13, .Flat | .Status => 9, .Inbox => 10 }
+}
+
+const GLYPH: i32 = 18
+const GAP: i32 = 4
+
+/// The width the button asks for.
+pub fn Button.width(b: Button, mut t: Type) -> i32 needs { Screen } {
+    let text = if b.text.is_empty() { 0 } else { t.line(b.look.face(), b.text).w }
+    text + (if b.glyph is .Some(_) { GLYPH + GAP } else { 0 }) + b.look.margin() * 2
+}
+
+pub fn Button.paint(b: Button, p: Painter, mut t: Type, focused: bool, hover: bool, down: bool) needs { Screen } {
+    let r = b.rect
+    let fill: Option<Color> = match b.look {
+        .Primary => .Some(rgb(if !b.enabled { 0x558b79 } else if down { 0x60c8a2 } else if hover { 0xa3f3d6 } else { 0x87e4c2 }))
+        .Plain => .Some(rgb(if down { 0x1e2835 } else if hover { 0x36404d } else { 0x2a323e }))
+        _ => if hover && b.enabled { .Some(rgb(0x2b333f)) } else if b.checked { .Some(rgb(0x213b38)) } else { .None }
+    }
+    // A button's border is there but clear, which softens the edge of its background.
+    if fill is .Some(c) {
+        p.color(c)
+        p.outline(r, 7.5, 0.5)
+        Cairo.fill(p.cr)
+    }
+    p.box(r, 8.0, .None, if focused { .Some(rgb(0x82cfb5)) } else { .None })
+    let ink = match b.look {
+        .Primary => rgb(0x122d24)
+        .Plain => rgb(if b.enabled { 0xe0e6ee } else { 0x959ca6 })
+        .Status => AMBER
+        _ => rgb(if b.checked { 0x85e5c1 } else { 0xb7c0cf })
+    }
+    if b.text.is_empty() {
+        if b.glyph is .Some(g) {
+            let size = if b.look is .Primary { 21 } else { GLYPH }
+            p.glyph(g, r.x + (r.w - size + 1) / 2, r.y + (r.h - size + 1) / 2, size)
+        }
+        return
+    }
+    let face = b.look.face()
+    let text = t.line(face, b.text)
+    let glyph = if b.glyph is .Some(_) { GLYPH + GAP } else { 0 }
+    let x = if b.look is .Inbox { r.x + b.look.margin() } else { r.x + (r.w - text.w - glyph) / 2 }
+    if b.glyph is .Some(g) {
+        p.glyph(g, x, r.y + (r.h - GLYPH) / 2, GLYPH)
+        // Qt centres the text in what the icon leaves, which is a little less than the icon asked for.
+        if !(b.look is .Inbox) { x -= 2 }
+    }
+    p.text(text, x + glyph, face.baseline(r.y, r.h), ink)
+}

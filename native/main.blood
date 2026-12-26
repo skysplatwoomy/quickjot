@@ -1,0 +1,31 @@
+namespace quickjot
+
+pub fn main() -> u8 {
+    // Only `ui.Pixbuf` and `ui.Xi` are unsafe: they call functions of libraries that are loaded on demand.
+    provide { std.Unsafe } { provide {
+        core.Sqlite, core.Posix, core.Locale, ui.X, ui.Xi, ui.C, ui.Cairo, ui.Pango, ui.Pixbuf, std.sys.Host
+    } {
+        let option = std.os.args().get_cloned(0) ?? ""
+        // For the installer. Getting this far means the processor and the libraries are fine.
+        if option == "--check" { return if core.env(c"DISPLAY").is_empty() { 1 } else { 0 } }
+        let _ = core.Posix.umask(0o077)
+        let action: core.Action = match option {
+            "--settings" => .Settings
+            "--background" => .Background
+            "--quit" => .Quit
+            _ => .Show
+        }
+        match move core.Listener.claim(action) {
+            .Handed => 0
+            .Busy => 1
+            .Broken => {
+                core.fallback(action)
+                1
+            }
+            .Resident(listener) => {
+                core.use_locale()
+                ui.run(mut listener, action, core.app_dir())
+            }
+        }
+    } }
+}

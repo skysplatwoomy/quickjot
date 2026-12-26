@@ -1,0 +1,143 @@
+namespace ui
+
+/// Plays random keys into a QLineEdit. Every line it prints is one step: the keysym, the modifiers, the text the key
+/// types, then what the box holds, the caret and the other end of the selection in bytes.
+const QT: str = """
+import os, random, sys
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QKeyEvent
+from PyQt5.QtWidgets import QApplication, QLineEdit
+app = QApplication([]); box = QLineEdit(); units = b""; random.seed(int(sys.argv[1]))
+size = lambda text: len(text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace").encode())
+KEYS = [(0xff51, Qt.Key_Left), (0xff53, Qt.Key_Right), (0xff50, Qt.Key_Home), (0xff57, Qt.Key_End),
+    (0xff08, Qt.Key_Backspace), (0xffff, Qt.Key_Delete)]
+WORDS = sys.argv[2].split("|")
+if sys.argv[4] == "1": KEYS = [key for key in KEYS if key[1] != Qt.Key_Backspace]
+for step in range(int(sys.argv[3])):
+    if random.random() < .5:
+        text = random.choice(WORDS); key = (0, Qt.Key_unknown); state = 0
+    elif random.random() < .15:
+        key = random.choice([(ord(c), getattr(Qt, "Key_" + c.upper())) for c in "zzZadek"])
+        text = ""; state = 5 if key[0] == ord("Z") else 4
+    else:
+        key = random.choice(KEYS); text = ""; state = random.choice([0, 0, 1, 4, 5])
+    if key[1] in (Qt.Key_Backspace, Qt.Key_Delete): state &= 4
+    if key[1] in (Qt.Key_Home, Qt.Key_End): state &= 1
+    held = (Qt.ShiftModifier if state & 1 else Qt.NoModifier) | (Qt.ControlModifier if state & 4 else Qt.NoModifier)
+    again = key[0] == ord("Z") and box.isRedoAvailable()
+    # The offscreen platform lacks the shortcuts of a Linux desktop. This is what they do.
+    if key[1] in (Qt.Key_D, Qt.Key_E, Qt.Key_K):
+        if key[1] == Qt.Key_E: box.end(False)
+        elif key[1] == Qt.Key_K: box.setSelection(box.cursorPosition(), len(units) // 2)
+        if key[1] != Qt.Key_E: box.del_()
+    else: app.sendEvent(box, QKeyEvent(6, key[1], held, text))
+    # A redo there can bring back an old selection.
+    if again: box.deselect()
+    now = box.text(); units = now.encode("utf-16-le"); at = box.cursorPosition()
+    other = at
+    if box.hasSelectedText(): other = box.selectionStart() if at != box.selectionStart() else box.selectionEnd()
+    count = lambda n: len(units[:n * 2].decode("utf-16-le", "surrogatepass").encode("utf-8", "surrogatepass"))
+    print(key[0], state, text.encode().hex() or "-", now.encode().hex() or "-", count(at), count(other))
+"""
+
+priv fn unhex(text: str) -> str { if text == "-" { "" } else { std.text.from_utf8_lossy(std.enc.hex_decode_vec(text) ?? []) } }
+
+/// `clusters`: the words have characters of several code points. Backspace is left out for them: Qt always takes the last
+/// code point, which leaves half a flag behind.
+priv fn plays_like_qt(seed: u64, words: str, steps: u64, clusters: bool) needs { Screen, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("/usr/bin/python3")
+    for arg in ["-c", QT, "$seed", words.clone(), "$steps", if clusters { "1" } else { "0" }] { std.sys.arg(mut command, arg) }
+    let t = Type.new()
+    let f = Field.new(.Idea, .Idea, "", false)
+    f.rect = Rect { x: 0, y: 0, w: 300, h: 40 }
+    let count: u64 = 0
+    for line in std.sys.Process.run(command)?.stdout.trim().lines() {
+        let parts = line.split(" ")
+        let sym = std.num.parse_u64(parts[0]) ?? 0
+        let state = (std.num.parse_u64(parts[1]) ?? 0).to_u32()
+        let did = f.key(t, Key { sym, latin: if sym == 'Z' { 'z' } else { sym }, state, text: unhex(parts[2]), repeat: false })
+        if did is .Cut { f.edit.remove_selection() }
+        let want = unhex(parts[3])
+        let caret = std.num.parse_u64(parts[4]) ?? 0
+        let anchor = std.num.parse_u64(parts[5]) ?? 0
+        if f.edit.text != want || f.edit.caret != caret || f.edit.anchor != anchor {
+            dbg("step $count, key $sym with $state: '${f.edit.text}' ${f.edit.caret} ${f.edit.anchor}, not '$want' $caret $anchor")
+        }
+        assert f.edit.text == want && f.edit.caret == caret && f.edit.anchor == anchor
+        count += 1
+    }
+    assert count == steps
+}
+
+test "editing matches QLineEdit" {
+    provide { X, C, Cairo, Pango, std.sys.Host } {
+        plays_like_qt(1, "a|b|word |foo.bar|, | |  |(x)|é|日本|🙂|42", 1500, false)?
+        plays_like_qt(2, "س|لا|مرحبا |a|b |. |3|🙂|שלום ", 1500, false)?
+        plays_like_qt(3, "é|بَ|🇫🇷|👨‍👩‍👧a|👍🏽|한|a ", 1500, true)?
+    }
+}
+
+test "backspace takes an accented letter or a flag whole, and only the vowel of an Arabic letter" {
+    provide { X, C, Cairo, Pango, std.sys.Host } {
+        let t = Type.new()
+        let f = Field.new(.Idea, .Idea, "", false)
+        f.set("é بَ 🇫🇷")
+        for want in ["é بَ ", "é بَ", "é ب", "é ", "é", ""] {
+            let _ = f.key(t, Key { sym: K_BACKSPACE, latin: 0, state: 0, text: "", repeat: false })
+            assert f.edit.text == want
+        }
+    }
+}
+
+test "a long text is laid out in pieces that read the same as the whole" {
+    provide { X, C, Cairo, Pango, std.sys.Host } {
+        let t = Type.new()
+        for word in ["lorem ipsum, dolor 42 ", "مرحبا بكم. في hello هذا المكان 42 "] {
+            let text = std.text.repeat(word, 100)
+            let f = Field.new(.Idea, .Idea, "", false)
+            f.rect = Rect { x: 0, y: 0, w: 300, h: 40 }
+            f.set(text.clone())
+            f.sync(t)
+            assert f.chunks.len() > 4 && f.chunks[0].from == 0 && f.chunks[f.chunks.len() - 1].to == text.len()
+            // One layout for everything puts the caret in the same places.
+            let whole = chunk(t, .Idea, text, 0, f.rtl)
+            for at in [0u64, 1, text.len() / 3, text.len() / 2, text.len() - 1] {
+                let at = text.floor_char_boundary(at)
+                let x = Int {}
+                Pango.line_x_at(Pango.line(whole.layout, 0), at.to_i32(), 0, mut x)
+                assert (f.x_of(at) - x.value.to_i64()).abs() < 1024
+            }
+            // The last space of a right to left text is at the left edge.
+            assert (f.x_of(text.len()) - if f.rtl { 0 } else { whole.w }).abs() < 1024
+            // An edit in the middle lays out one piece again and moves the rest.
+            let before = f.chunks.clone()
+            f.edit.move_to(text.len() / 2, false)
+            f.edit.insert("x")
+            f.sync(t)
+            let kept: u64 = 0
+            for c in f.chunks { for b in before { if b.layout == c.layout { kept += 1 } } }
+            assert kept >= f.chunks.len() - 2 && f.laid == visible(f.edit.text)
+        }
+    }
+}
+
+test "text without spaces between letters is still laid out in pieces" {
+    for word in ["0123456789", "日本語", "🙂", "مرحبا", "e\u{301}"] {
+        let text = std.text.repeat(word, 100_000 / word.len())
+        for rtl in [false, true] {
+            let from: u64 = 0
+            for end in cuts(text, rtl) {
+                assert end > from && end - from <= 41 * CHUNK && text.is_char_boundary(end)
+                from = end
+            }
+            assert from == text.len()
+        }
+    }
+}
+
+test "what cannot be drawn on one line shows as a space of the same length" {
+    assert visible("one\ttwo\nthree\x7f") == "one two three "
+    let odd = "a\u{2028}b\u{2029}c“d”"
+    assert visible(odd).len() == odd.len() && !visible(odd).contains("\u{2028}") && visible(odd).ends_with("c“d”")
+}

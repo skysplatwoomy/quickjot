@@ -1,0 +1,53 @@
+namespace ui
+
+/// The bits of libc the window needs and `std` does not wrap: C memory, `poll` on a few descriptors, `dlopen`.
+pub extern service C {
+    fn copy(@ptr mut into: [u8], from: u64, bytes: std.ffi.CSize) -> u64 = "memcpy";
+    fn copy_pixels(into: u64, @ptr from: [u32], bytes: std.ffi.CSize) -> u64 = "memcpy";
+    fn copy_words(@ptr mut into: [u64], from: u64, bytes: std.ffi.CSize) -> u64 = "memcpy";
+    fn copy_ints(@ptr mut into: [u32], from: u64, bytes: std.ffi.CSize) -> u64 = "memcpy";
+    fn copy_monitor(mut into: MonitorInfo, from: u64, bytes: std.ffi.CSize) -> u64 = "memcpy";
+    fn copy_draw(mut into: DrawCall, from: u64, bytes: std.ffi.CSize) -> u64 = "memcpy";
+    fn copy_im_text(mut into: ImText, from: u64, bytes: std.ffi.CSize) -> u64 = "memcpy";
+    fn length(text: u64) -> std.ffi.CSize = "strlen";
+    fn poll(@ptr mut fds: [PollFd], count: std.ffi.CULong, timeout: i32) -> i32 = "poll";
+    fn locale(category: i32, name: std.ffi.CStr) -> u64 = "setlocale";
+    fn pid() -> i32 = "getpid";
+    fn dlopen(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen";
+    fn dlsym(library: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    fn spawn(@ptr mut pid: [i32], path: std.ffi.CStr, actions: u64, attributes: u64, @ptr argv: [u64], envp: u64) -> i32
+        = "posix_spawn";
+    fn wait(pid: i32, @ptr mut status: [i32], flags: i32) -> i32 = "waitpid";
+}
+
+@repr(C) @derive(Copy)
+pub struct PollFd { pub fd: i32, pub events: i16, pub ready: i16 = 0 }
+
+/// A copy of `bytes` bytes of C memory.
+pub fn c_bytes(from: u64, bytes: u64) -> Vec<u8> needs { C } {
+    let into = Vec.filled(bytes, 0u8)
+    if bytes > 0 && from != 0 { C.copy(mut into, from, std.ffi.CSize.from_u64(bytes)) }
+    into
+}
+
+/// A copy of a NUL-terminated C string.
+pub fn c_text(from: u64) -> str needs { C } {
+    if from == 0 { "" } else { std.text.from_utf8_lossy(c_bytes(from, C.length(from).to_u64())) }
+}
+
+/// Opens a link in the default browser. False when there is nothing to open it with.
+pub fn open_link(url: str) -> bool needs { C } {
+    let pid: [i32; 1] = [0]
+    let status: [i32; 1] = [1]
+    let environ: [u64; 1] = [0]
+    provide { std.mem.Arena } {
+        let link = std.ffi.CStr.from_str(url) catch { std.Malformed { .. } => return false }
+        C.copy_words(mut environ, C.dlsym(0, c"environ"), std.ffi.CSize.from_u64(8))
+        // The shell goes at once and leaves the browser to init, so there is no child to wait for later.
+        let script = c"command -v xdg-open >/dev/null || exit 1; xdg-open \"$1\" >/dev/null 2>&1 &"
+        let argv = [c"sh".as_ptr(), c"-c".as_ptr(), script.as_ptr(), c"sh".as_ptr(), link.as_ptr(), 0]
+        if C.spawn(mut pid, c"/bin/sh", 0, 0, argv, environ[0]) != 0 { return false }
+    }
+    let _ = C.wait(pid[0], mut status, 0)
+    status[0] == 0
+}

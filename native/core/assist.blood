@@ -1,0 +1,194 @@
+namespace core
+
+/// Whether a screen reader or another assistive program is in use. The native window has no accessibility tree,
+/// so then the Qt client has to run.
+///
+/// It is two properties of the accessibility launcher on the session bus. This speaks just enough D-Bus to read them
+/// and to hear when they may have changed: a bus library would take longer to load than the window takes to open.
+pub struct Assist {
+    /// Poll it for reading, then call `hear`. -1 without a bus.
+    pub fd: i32
+    pub on: bool
+    /// Answers still to come.
+    priv waiting: u64
+    priv serial: u32
+    priv incoming: std.bytes.Bytes
+    /// The bus has let us in, and only messages follow.
+    priv inside: bool
+}
+
+const SO_RCVTIMEO: i32 = 20
+const PROPERTIES: [str; 2] = ["IsEnabled", "ScreenReaderEnabled"]
+/// The launcher says something changed, or it has just started.
+const CHANGES: [str; 2] = [
+    "type='signal',path='/org/a11y/bus',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'",
+    "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.a11y.Bus'",
+]
+
+/// Asks the session bus. The answer takes about as long as opening the display, so ask first and `wait` after.
+pub fn Assist.ask() -> Assist needs { Posix } {
+    let a = Assist { fd: -1, on: false, waiting: 0, serial: 0, incoming: std.bytes.Bytes.new(), inside: false }
+    a.fd = reach(bus_address())
+    if a.fd < 0 { return a }
+    let _ = Posix.setsockopt(a.fd, SOL_SOCKET, SO_SNDTIMEO, Timeout { seconds: 0, micros: 100_000 }, 16)
+    // The bus takes the login and the first messages in one go.
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0)
+    out.push_str("AUTH EXTERNAL ")
+    let id = std.text.show(Posix.getuid())
+    for i in 0..id.len() { out.push_str("3${id[i..i + 1]}") }
+    out.push_str("\r\nBEGIN\r\n")
+    let bus = "org.freedesktop.DBus"
+    a.call(mut out, bus, "/org/freedesktop/DBus", bus, "Hello", [])
+    for change in CHANGES { a.call(mut out, bus, "/org/freedesktop/DBus", bus, "AddMatch", [change.clone()]) }
+    a.read_status(move out)
+    a
+}
+
+/// Waits for the answer, at most a tenth of a second for each piece of it.
+pub fn Assist.wait(mut a: Assist) -> bool needs { Posix } {
+    if a.fd >= 0 {
+        let _ = Posix.setsockopt(a.fd, SOL_SOCKET, SO_RCVTIMEO, Timeout { seconds: 0, micros: 100_000 }, 16)
+    }
+    while a.fd >= 0 && a.waiting > 0 && a.receive(0) {}
+    a.on
+}
+
+/// Takes in what has arrived. Never blocks.
+pub fn Assist.hear(mut a: Assist) needs { Posix } { while a.fd >= 0 && a.receive(MSG_DONTWAIT) {} }
+
+pub fn Assist.close(mut a: Assist) needs { Posix } {
+    if a.fd >= 0 { let _ = Posix.close(a.fd) }
+    a.fd = -1
+}
+
+/// Sends `out` and a request for each property.
+fn Assist.read_status(mut a: Assist, move out: std.bytes.Bytes) needs { Posix } {
+    for name in PROPERTIES {
+        let args: Vec<str> = ["org.a11y.Status", name.clone()]
+        a.call(mut out, "org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Get", args)
+    }
+    a.waiting = PROPERTIES.len()
+    if Posix.send(a.fd, out.view_of(), MSG_NOSIGNAL) != out.len().to_i64() { a.close() }
+}
+
+fn Assist.receive(mut a: Assist, flags: i32) -> bool needs { Posix } {
+    let piece: [u8; 4096] = [0; 4096]
+    let size = Posix.receive(a.fd, mut piece, flags)
+    if size <= 0 {
+        // The bus is gone for good. Anything else is just nothing to read yet.
+        if size == 0 { a.close() }
+        return false
+    }
+    a.incoming.push_bytes(piece[..size.to_u64()])
+    a.digest()
+    true
+}
+
+/// Goes through the complete messages received so far.
+fn Assist.digest(mut a: Assist) needs { Posix } {
+    let data = std.mem.replace(mut a.incoming, std.bytes.Bytes.new())
+    let bytes = data.view_of()
+    let at: u64 = 0
+    if !a.inside {
+        let .Some(end) = std.bytes.find_byte_opt(bytes, '\n') else {
+            a.incoming.push_bytes(bytes)
+            return
+        }
+        if !std.bytes.starts_with(bytes, "OK") { return a.close() }
+        a.inside = true
+        at = end + 1
+    }
+    let changed = false
+    while bytes.len() - at >= 16 {
+        let body = std.bytes.load_u32_le(bytes, at + 4).to_u64()
+        let start = at + 16 + rounded_up(std.bytes.load_u32_le(bytes, at + 12).to_u64(), 8)
+        // Nothing the bus says is anywhere near this long.
+        if body > 1 << 20 || start - at > 1 << 20 { return a.close() }
+        if bytes.len() < start + body { break }
+        match bytes[at + 1] {
+            // An answer to Get is a variant with a boolean. The others are not wanted.
+            2 => if body == 8 && bytes[start] == 1 && bytes[start + 1] == 'b' {
+                if bytes[start + 4] == 1 { a.on = true }
+                a.waiting = a.waiting.saturating_sub(1)
+            }
+            // The launcher is not running, so nothing uses it.
+            3 => a.waiting = a.waiting.saturating_sub(1)
+            4 => changed = changed || a.waiting == 0
+            _ => {}
+        }
+        at = start + body
+    }
+    a.incoming.push_bytes(bytes[at..])
+    if changed { a.read_status(std.bytes.Bytes.new()) }
+}
+
+fn rounded_up(size: u64, to: u64) -> u64 { (size + to - 1) / to * to }
+
+/// Adds a method call that starts no service. `args` are strings.
+fn Assist.call(
+    mut a: Assist, mut out: std.bytes.Bytes, to: str, path: str, interface: str, member: str, args: Vec<str>,
+) {
+    let fields = std.bytes.Bytes.new()
+    for (code, kind, text) in [
+        (1u8, "o", path.clone()), (6, "s", to.clone()), (2, "s", interface.clone()), (3, "s", member.clone()),
+    ] {
+        align(mut fields, 8)
+        fields.push_byte(code)
+        fields.push_byte(1)
+        fields.push_str(kind)
+        fields.push_byte(0)
+        push_text(mut fields, text)
+    }
+    let body = std.bytes.Bytes.new()
+    for arg in args { push_text(mut body, arg) }
+    if !args.is_empty() {
+        align(mut fields, 8)
+        fields.push_bytes([8, 1, 'g', 0, args.len().to_u8()])
+        for _ in args { fields.push_byte('s') }
+        fields.push_byte(0)
+    }
+    a.serial += 1
+    // Every message is aligned by itself. Little-endian, a call, no auto-start, version 1.
+    let head = std.bytes.Bytes.new()
+    head.push_bytes(['l', 1, 2, 1])
+    head.push_u32_le(body.len().to_u32())
+    head.push_u32_le(a.serial)
+    head.push_u32_le(fields.len().to_u32())
+    head.push_bytes(fields.view_of())
+    align(mut head, 8)
+    out.push_bytes(head.view_of())
+    out.push_bytes(body.view_of())
+}
+
+fn align(mut out: std.bytes.Bytes, to: u64) { while out.len() % to != 0 { out.push_byte(0) } }
+
+fn push_text(mut out: std.bytes.Bytes, text: str) {
+    align(mut out, 4)
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+    out.push_byte(0)
+}
+
+fn bus_address() -> str needs { Posix } {
+    let given = env(c"DBUS_SESSION_BUS_ADDRESS")
+    if given.is_empty() { "unix:path=${env(c"XDG_RUNTIME_DIR")}/bus" } else { given }
+}
+
+/// Connects to the first of the addresses that answers. Only sockets on this machine count.
+fn reach(addresses: str) -> i32 needs { Posix } {
+    for one in addresses.split(";") {
+        if !one.starts_with("unix:") { continue }
+        for pair in one[5..].clone().split(",") {
+            let hidden = pair.starts_with("abstract=")
+            if !hidden && !pair.starts_with("path=") { continue }
+            let name = pair[if hidden { 9 } else { 5 }..]
+            // An abstract name follows a NUL and ends with the address.
+            let .Some(at) = address(if hidden { "\0$name" } else { name.clone() }) else { continue }
+            let fd = Posix.socket(1, SOCK_STREAM | SOCK_CLOEXEC, 0)
+            if Posix.connect(fd, at, if hidden { name.len().to_u32() + 3 } else { ADDRESS_SIZE }) == 0 { return fd }
+            let _ = Posix.close(fd)
+        }
+    }
+    -1
+}

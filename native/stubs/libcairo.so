@@ -1,0 +1,1 @@
+INPUT(AS_NEEDED(-l:libcairo.so.2))

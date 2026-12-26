@@ -1,0 +1,133 @@
+namespace core
+
+/// Runs `code` against the same directory with outbox.py, as the worker does. Returns what it printed.
+fn python(dir: str, code: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("/usr/bin/python3")
+    std.sys.arg(mut command, "-c")
+    std.sys.arg(mut command, "import sys, time, sqlite3, os; sys.path.insert(0, '../desktop'); sys.dont_write_bytecode = True\nfrom pathlib import Path; from datetime import datetime; from quickjot.outbox import Outbox\npath = Path(sys.argv[1])\n$code")
+    std.sys.arg(mut command, dir)
+    let output = std.sys.Process.run_status(command)?
+    "${output.stdout}${output.stderr}".trim()
+}
+
+fn temp() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.r#test.TempDir.with_prefix("quickjot")?
+}
+
+fn refusal(mut store: Store, text: str) -> str needs { Sqlite, std.sys.Clock, std.sys.Random } {
+    store.save(text, []) catch { Problem { text } => text }
+}
+
+test "Python reads what the store saves" {
+    provide { Sqlite, std.sys.Host } {
+        let dir = temp()?
+        defer dir.close_quiet()
+        let store = Store.open(dir.path())?
+        let before = now_ms()
+        let id = store.save("\u{a0} Fix the shelf, naïve 📸 \n", [])?
+        let shot = store.save("", b"\xff\xd8\x00\xff")?
+        assert python(dir.path(), "a, b = Outbox(path).pending()\nassert a.id == '$id' and a.body == 'Fix the shelf, naïve 📸' and not a.screenshot and (a.attempts, a.due, a.error) == (0, 0, '')\nt = datetime.fromisoformat(a.captured)\nassert t.isoformat(timespec='milliseconds') == a.captured == t.astimezone().isoformat(timespec='milliseconds'), a.captured\nassert $before <= t.timestamp() * 1000 <= $before + 5000\nimport uuid; assert uuid.UUID(a.id).version == 4\nassert b.id == '$shot' and b.body == 'Screenshot' and b.screenshot and Outbox(path).attachment(b.id) == (b'\\xff\\xd8\\x00\\xff', None)\nprint('ok')")? == "ok"
+        store.close()
+    }
+}
+
+test "the store reads what Python saves" {
+    provide { Sqlite, Locale, std.sys.Host } {
+        let dir = temp()?
+        defer dir.close_quiet()
+        let ids = python(dir.path(), "o = Outbox(path)\na = o.save('Första  idén')\nb = o.save('', b'jpeg')\no.set_setting('inbox', 'x')\no.write(\"INSERT INTO checks VALUES ('c', 'page', 'Tick', '2026-12-24T09:10:11.123456+05:30', 1, 1, 'r', 0, -1, 'Denied')\")\no.write(\"INSERT INTO checks (id, page, body, captured, screenshot, done, revision) VALUES ('d', '', 'Untick', '1970-01-01T00:00:00+00:00', 0, 0, 's')\")\no.write('INSERT INTO checks SELECT id, \"\", body, captured, 0, 1, \"t\", 0, 0, \"\" FROM notes WHERE id=?', a.id)\nprint(a.id, b.id, int(datetime.fromisoformat(a.captured).timestamp() * 1000))")?.split(" ")
+        let store = Store.open(dir.path())?
+        assert store.count()? == 4
+        let recent = store.recent()?
+        assert recent.len() == 2 && recent[0].id == ids[1] && recent[0].screenshot && recent[0].body == "Screenshot"
+        assert recent[1].id == ids[0] && recent[1].body == "Första  idén" && !recent[1].screenshot
+        assert "${recent[1].captured}" == ids[2]
+        assert store.attachment(ids[1])? == b"jpeg" && store.attachment(ids[0])?.is_empty()
+        assert store.setting("inbox")? == "x" && store.setting("other")? == ""
+        let checks = store.checks()?
+        assert checks.len() == 3 && checks[0].entry.id == "d" && !checks[0].blocked && checks[0].entry.captured == 0
+        assert checks[2].blocked && checks[2].error == "Denied" && checks[2].entry.done && checks[2].entry.syncing
+        assert checks[2].entry.page == "page" && checks[2].entry.screenshot && checks[2].entry.captured == 1_798_083_611_123
+        let pending = store.pending()?
+        assert pending.len() == 4 && pending[0].body == "Första  idén" && pending[1].body == "Screenshot"
+        assert pending[2] == Waiting { label: "Reopen", body: "Untick" } && pending[3].label == "Mark done"
+        store.close()
+    }
+}
+
+test "a tick replaces the last one and Python delivers it" {
+    provide { Sqlite, std.sys.Host } {
+        let dir = temp()?
+        defer dir.close_quiet()
+        let store = Store.open(dir.path())?
+        let entry = Entry.new("id", "Body", 1_798_083_611_123)
+        store.check(entry, true)?
+        let first = python(dir.path(), "print(Outbox(path).checks()[0].revision)")?
+        store.check(entry, false)?
+        assert python(dir.path(), "import dataclasses\no = Outbox(path)\n[c] = o.checks()\nassert (c.id, c.page, c.body, c.screenshot, c.done, c.attempts) == ('id', '', 'Body', 0, 0, 0)\nassert datetime.fromisoformat(c.captured).timestamp() == 1798083611.123\no.checked(dataclasses.replace(c, revision='$first')); assert len(o.checks()) == 1\no.checked(c); print(len(o.checks()))")? == "0"
+        assert store.checks()?.is_empty()
+        store.close()
+    }
+}
+
+test "a queue from 1.0 is upgraded" {
+    provide { Sqlite, std.sys.Host } {
+        let dir = temp()?
+        defer dir.close_quiet()
+        assert python(dir.path(), "db = sqlite3.connect(path / 'outbox.sqlite3')\ndb.executescript(\"\"\"CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT NOT NULL, captured TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, due REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT ''); CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO notes (id, body, captured, attempts) VALUES ('old', 'Kept', '2026-01-02T03:04:05.678+00:00', 2)\"\"\")")? == ""
+        let store = Store.open(dir.path())?
+        let _ = store.save("New", b"image")?
+        assert store.recent()?[1].body == "Kept"
+        assert python(dir.path(), "a, b = Outbox(path).pending()\nassert a.attempts == 2 and Outbox(path).attachment('old') == (None, None)\nprint(b.body, b.screenshot)")? == "New 1"
+        store.close()
+    }
+}
+
+test "validation matches outbox.py" {
+    provide { Sqlite, std.sys.Host } {
+        let dir = temp()?
+        defer dir.close_quiet()
+        let store = Store.open(dir.path())?
+        assert refusal(mut store, " \u{2003}\u{1c}\t\n") == "Type an idea first."
+        let long = ""
+        for _ in 0..20_000 { long.push("😀") }
+        assert store.save(" $long ", [])? != ""
+        long.push("a")
+        assert refusal(mut store, long) == "Split this into ideas of up to 20,000 characters."
+        assert store.count()? == 1
+        store.close()
+    }
+}
+
+test "a save waits for the worker's transaction, and fails when it takes too long" {
+    provide { Sqlite, std.sys.Host } {
+        let dir = temp()?
+        defer dir.close_quiet()
+        let store = Store.open(dir.path())?
+        // The child holds the write lock and lets go by itself.
+        let hold = "import subprocess\nsubprocess.Popen([sys.executable, '-c', 'import sqlite3, sys, time; db = sqlite3.connect(sys.argv[1], isolation_level=None); db.execute(\"BEGIN IMMEDIATE\"); db.execute(\"UPDATE notes SET due=1\"); open(sys.argv[2], \"w\"); time.sleep(float(sys.argv[3])); db.execute(\"COMMIT\")', str(path / 'outbox.sqlite3'), str(path / 'held'), SECONDS], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\nwhile not (path / 'held').exists(): time.sleep(.001)\n"
+        let _ = python(dir.path(), hold.replace("SECONDS", "'0.2'"))?
+        let _ = store.save("Waited", [])?
+        std.sys.Fs.remove("${dir.path()}/held")?
+        let _ = python(dir.path(), hold.replace("SECONDS", "'1.2'"))?
+        assert refusal(mut store, "Kept on screen") == "Couldn’t save locally. Check free space and folder permissions, then press Enter again."
+        assert store.count()? == 1
+        std.sys.Clock.sleep(std.time.millis(1000))
+        let _ = store.save("Kept on screen", [])?
+        assert store.count()? == 2
+        store.close()
+    }
+}
+
+test "a deleted database is made again rather than written to blindly" {
+    provide { Sqlite, std.sys.Host } {
+        let dir = temp()?
+        defer dir.close_quiet()
+        let store = Store.open(dir.path())?
+        let _ = store.save("Gone", [])?
+        for end in ["", "-wal", "-shm"] { std.sys.Fs.remove("${dir.path()}/outbox.sqlite3$end")? }
+        let _ = store.save("Here", [])?
+        assert python(dir.path(), "print([n.body for n in Outbox(path).pending()])")? == "['Here']"
+        store.close()
+    }
+}

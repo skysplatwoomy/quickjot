@@ -1,0 +1,77 @@
+namespace ui
+
+/// The buttons of one window, and which control the keyboard and the pointer are on.
+pub struct Controls {
+    /// In the order of `Id`.
+    pub buttons: Vec<Button>
+    pub focus: Id
+    pub hover: Id
+    /// Held down by the mouse or the space bar.
+    pub down: Id
+    /// It was the space bar, which does not let go when the pointer leaves.
+    pub by_key: bool
+    /// Everything that Tab visits, in order.
+    pub order: Vec<Id>
+}
+
+pub fn Controls.new(move buttons: Vec<Button>, move order: Vec<Id>, focus: Id) -> Controls {
+    Controls { buttons: move buttons, focus, hover: .None, down: .None, by_key: false, order: move order }
+}
+
+priv fn Controls.index(c: Controls, id: Id) -> u64 {
+    for i in 0..c.buttons.len() { if c.buttons[i].id == id { return i } }
+    c.buttons.len()
+}
+
+pub fn Controls.has(c: Controls, id: Id) -> bool { c.index(id) < c.buttons.len() }
+pub fn Controls.rect(c: Controls, id: Id) -> Rect { if c.has(id) { c.buttons[c.index(id)].rect } else { Rect {} } }
+pub fn Controls.shown(c: Controls, id: Id) -> bool { c.has(id) && c.buttons[c.index(id)].shown }
+pub fn Controls.enabled(c: Controls, id: Id) -> bool { c.has(id) && c.buttons[c.index(id)].enabled }
+pub fn Controls.tip(c: Controls, id: Id) -> str { if c.has(id) { c.buttons[c.index(id)].tip.clone() } else { "" } }
+
+pub fn Controls.place(mut c: Controls, id: Id, r: Rect) {
+    let i = c.index(id)
+    c.buttons[i].rect = r
+}
+pub fn Controls.show(mut c: Controls, id: Id, on: bool) {
+    let i = c.index(id)
+    c.buttons[i].shown = on
+}
+pub fn Controls.enable(mut c: Controls, id: Id, on: bool) {
+    let i = c.index(id)
+    c.buttons[i].enabled = on
+}
+pub fn Controls.check(mut c: Controls, id: Id, on: bool) {
+    let i = c.index(id)
+    c.buttons[i].checked = on
+}
+pub fn Controls.name(mut c: Controls, id: Id, text: str) {
+    let i = c.index(id)
+    if c.buttons[i].text != text { c.buttons[i].text = text.clone() }
+}
+pub fn Controls.explain(mut c: Controls, id: Id, tip: str) {
+    let i = c.index(id)
+    c.buttons[i].tip = tip.clone()
+}
+
+pub fn Controls.width(c: Controls, id: Id, mut t: Type) -> i32 needs { Screen } { c.buttons[c.index(id)].width(mut t) }
+
+/// The button at a point.
+pub fn Controls.at(c: Controls, x: i32, y: i32) -> Id {
+    for b in c.buttons { if b.shown && b.rect.contains(x, y) { return b.id } }
+    .None
+}
+
+pub fn Controls.paint(c: Controls, p: Painter, mut t: Type, focus: Id, damage: Rect) needs { Screen } {
+    for b in c.buttons {
+        if b.shown && b.rect.overlaps(damage) {
+            let hover = c.hover == b.id
+            b.paint(p, mut t, focus == b.id, hover, c.down == b.id && (hover || c.by_key))
+        }
+    }
+}
+
+/// Only the buttons that are nothing but an icon.
+pub fn Controls.paint_glyphs(c: Controls, p: Painter, mut t: Type) needs { Screen } {
+    for b in c.buttons { if b.shown && b.text.is_empty() { b.paint(p, mut t, false, false, false) } }
+}

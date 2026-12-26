@@ -1,0 +1,114 @@
+namespace ui
+
+/// The art in desktop/quickjot/art, as paths. Every glyph but the mark sits in a 24 unit box.
+@derive(Copy, Eq)
+pub enum Glyph { Mark, Enter, Inbox, Settings, Screenshot, External }
+
+const GREY: Color = Color { rgb: 0xb2bbca, alpha: 1.0 }
+const MINT: Color = Color { rgb: 0x85e5c1, alpha: 1.0 }
+
+pub fn Painter.glyph(p: Painter, glyph: Glyph, x: i32, y: i32, size: i32) needs { Cairo } {
+    let cr = p.cr
+    let units = if glyph is .Mark { 52.0 } else { 24.0 }
+    Cairo.save(cr)
+    Cairo.translate(cr, x.to_f64(), y.to_f64())
+    Cairo.scale(cr, size.to_f64() / units, size.to_f64() / units)
+    Cairo.line_cap(cr, 1)
+    Cairo.line_join(cr, 1)
+    Cairo.line_width(cr, 1.85)
+    Cairo.new_path(cr)
+    match glyph {
+        .Mark => mark(p)
+        .Enter => {
+            Cairo.move_to(cr, 20.0, 5.0)
+            Cairo.line_to(cr, 20.0, 12.0)
+            Cairo.arc(cr, 18.0, 12.0, 2.0, 0.0, 1.5707963267948966)
+            Cairo.line_to(cr, 4.0, 14.0)
+            path(cr, [(9.0, 9.0), (4.0, 14.0), (9.0, 19.0)])
+            p.color(rgb(0x132e28))
+            Cairo.stroke(cr)
+        }
+        .Inbox => {
+            path(cr, [(3.0, 13.0), (6.0, 4.0), (18.0, 4.0), (21.0, 13.0), (21.0, 19.0), (3.0, 19.0)])
+            Cairo.close_path(cr)
+            path(cr, [(3.0, 13.0), (8.0, 13.0), (9.6, 16.0), (14.4, 16.0), (16.0, 13.0), (21.0, 13.0)])
+            p.color(GREY)
+            Cairo.stroke(cr)
+        }
+        .Settings => {
+            path(cr, [(4.0, 7.0), (11.0, 7.0)])
+            path(cr, [(16.0, 7.0), (20.0, 7.0)])
+            path(cr, [(4.0, 17.0), (7.0, 17.0)])
+            path(cr, [(12.0, 17.0), (20.0, 17.0)])
+            Cairo.new_sub_path(cr)
+            Cairo.arc(cr, 13.5, 7.0, 2.5, 0.0, 6.283185307179586)
+            Cairo.new_sub_path(cr)
+            Cairo.arc(cr, 9.5, 17.0, 2.5, 0.0, 6.283185307179586)
+            p.color(GREY)
+            Cairo.stroke(cr)
+        }
+        .Screenshot => {
+            path(cr, [(3.0, 8.0), (3.0, 5.0)])
+            quad(cr, (3.0, 5.0), (3.0, 3.0), (5.0, 3.0))
+            Cairo.line_to(cr, 8.0, 3.0)
+            path(cr, [(16.0, 3.0), (19.0, 3.0)])
+            quad(cr, (19.0, 3.0), (21.0, 3.0), (21.0, 5.0))
+            Cairo.line_to(cr, 21.0, 8.0)
+            path(cr, [(21.0, 16.0), (21.0, 19.0)])
+            quad(cr, (21.0, 19.0), (21.0, 21.0), (19.0, 21.0))
+            Cairo.line_to(cr, 16.0, 21.0)
+            path(cr, [(8.0, 21.0), (5.0, 21.0)])
+            quad(cr, (5.0, 21.0), (3.0, 21.0), (3.0, 19.0))
+            Cairo.line_to(cr, 3.0, 16.0)
+            path(cr, [(6.5, 7.5), (17.5, 7.5), (17.5, 16.5), (6.5, 16.5)])
+            Cairo.close_path(cr)
+            path(cr, [(7.0, 15.0), (10.5, 11.5), (13.0, 14.0), (15.0, 12.5), (17.5, 15.0)])
+            p.color(MINT)
+            Cairo.line_width(cr, 1.8)
+            Cairo.stroke(cr)
+        }
+        .External => {
+            path(cr, [(6.0, 18.0), (18.0, 6.0)])
+            path(cr, [(7.0, 6.0), (18.0, 6.0), (18.0, 17.0)])
+            p.color(GREY)
+            Cairo.stroke(cr)
+        }
+    }
+    Cairo.restore(cr)
+}
+
+priv fn mark(p: Painter) needs { Cairo } {
+    let cr = p.cr
+    Cairo.translate(cr, -8.0, -4.0)
+    Cairo.move_to(cr, 38.0, 16.0)
+    Cairo.curve_to(cr, 27.0, 13.0, 15.0, 22.0, 14.0, 34.0)
+    Cairo.curve_to(cr, 13.0, 44.0, 20.0, 50.0, 28.0, 49.0)
+    Cairo.curve_to(cr, 39.0, 48.0, 48.0, 37.0, 47.0, 26.0)
+    Cairo.move_to(cr, 30.0, 36.0)
+    Cairo.curve_to(cr, 38.0, 36.0, 41.0, 51.0, 52.0, 49.0)
+    p.color(MINT)
+    Cairo.line_width(cr, 5.4)
+    Cairo.stroke(cr)
+    Cairo.move_to(cr, 48.0, 6.5)
+    quad(cr, (48.0, 6.5), (49.2, 14.8), (57.0, 16.0))
+    quad(cr, (57.0, 16.0), (49.2, 17.2), (48.0, 25.5))
+    quad(cr, (48.0, 25.5), (46.8, 17.2), (39.0, 16.0))
+    quad(cr, (39.0, 16.0), (46.8, 14.8), (48.0, 6.5))
+    p.color(rgb(0xffdb92))
+    Cairo.fill(cr)
+}
+
+/// Adds straight lines from point to point.
+pub fn path(cr: u64, points: [(f64, f64)]) needs { Cairo } {
+    for i in 0..points.len() {
+        if i == 0 { Cairo.move_to(cr, points[i].0, points[i].1) } else { Cairo.line_to(cr, points[i].0, points[i].1) }
+    }
+}
+
+/// Cairo only has cubic curves.
+priv fn quad(cr: u64, from: (f64, f64), control: (f64, f64), to: (f64, f64)) needs { Cairo } {
+    Cairo.curve_to(
+        cr, from.0 + (control.0 - from.0) * 2.0 / 3.0, from.1 + (control.1 - from.1) * 2.0 / 3.0,
+        to.0 + (control.0 - to.0) * 2.0 / 3.0, to.1 + (control.1 - to.1) * 2.0 / 3.0, to.0, to.1,
+    )
+}
