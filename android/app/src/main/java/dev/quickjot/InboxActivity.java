@@ -57,6 +57,11 @@ public final class InboxActivity extends Ui {
     private final Rows rows = new Rows();
     private List<Outbox.Note> pending = Collections.emptyList();
     private List<Outbox.Check> checks = Collections.emptyList();
+    private List<Recent.Row> ideas = Collections.emptyList();
+    // Each activity makes its own, since a language change recreates it.
+    private final DateTimeFormatter timeToday = DateTimeFormatter.ofPattern("'Today' · HH:mm");
+    private final DateTimeFormatter timeThisYear = DateTimeFormatter.ofPattern("d MMM · HH:mm");
+    private final DateTimeFormatter timeEarlier = DateTimeFormatter.ofPattern("d MMM yyyy · HH:mm");
     private Vault vault;
     private Recent notion;
     private TextView status, filter, refresh, more, openList, empty, active, done;
@@ -101,7 +106,10 @@ public final class InboxActivity extends Ui {
         title.setCompoundDrawablePadding(dp(8));
         header.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
         title.setGravity(Gravity.CENTER_VERTICAL);
-        refresh = button("Refresh", MUTED, v -> load(false));
+        refresh = button("Refresh", MUTED, v -> {
+            list.setSelection(0);
+            load(false);
+        });
         header.addView(refresh);
         header.addView(button("Close", MINT, v -> finish()));
         panel.addView(header);
@@ -123,6 +131,7 @@ public final class InboxActivity extends Ui {
         filter = button("", MINT, v -> {
             images = !images;
             hideKeyboard();
+            controls();
             render();
         });
         filter.setId(R.id.filter);
@@ -153,6 +162,7 @@ public final class InboxActivity extends Ui {
         list.setDividerHeight(dp(1));
         list.setOnItemClickListener((parent, view, position, id) -> showItem(rows.getItem(position)));
         list.setAdapter(rows);
+        controls();
         panel.addView(list, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1));
         empty = text("", 16, MUTED);
         empty.setGravity(Gravity.CENTER);
@@ -199,7 +209,9 @@ public final class InboxActivity extends Ui {
         completed = showDone;
         next = null;
         list.setSelection(0);
-        render();
+        controls();
+        recall();
+        merge();
         load(false);
     }
 
@@ -227,20 +239,30 @@ public final class InboxActivity extends Ui {
     private void toggle(Recent.Item item) {
         if (!hasDone && !item.syncing()) {
             status.setText(R.string.need_done);
-            render();
+            rows.notifyDataSetChanged();
             return;
         }
         try {
             Outbox.get(this).check(item, !item.done());
         } catch (SQLException e) {
             Toast.makeText(this, R.string.change_failure, Toast.LENGTH_LONG).show();
-            render();
+            rows.notifyDataSetChanged();
             return;
         }
         if (detail != null) detail.dismiss();
         remote.removeIf(entry -> entry.id().equals(item.id()));
-        if (readQueue()) render();
+        Recent.forget(item);
+        if (readQueue()) merge();
         SyncJob.request(this);
+    }
+
+    /** Shows what Notion last answered for this view until it answers again. */
+    private void recall() {
+        Recent.Batch last = Recent.cached(vault, completed);
+        if (last == null || remote.stream().anyMatch(item -> item.done() == completed)) return;
+        remote.addAll(last.items());
+        next = last.next();
+        hasDone = last.hasDone();
     }
 
     private void load(boolean append) {
@@ -258,12 +280,13 @@ public final class InboxActivity extends Ui {
             next = null;
             notion = null;
             status.setText(R.string.on_device);
-            render();
+            merge();
             return;
         }
+        recall();
         if (getSystemService(ConnectivityManager.class).getActiveNetwork() == null) {
             status.setText(R.string.offline);
-            render();
+            merge();
             return;
         }
         String cursor = append ? next : null;
@@ -271,11 +294,12 @@ public final class InboxActivity extends Ui {
         loading = true;
         refresh.setEnabled(false);
         status.setText(R.string.checking_notion);
-        render();
+        merge();
         reads.execute(() -> {
             try {
-                if (notion == null) notion = new Recent(vault.client(), vault.prefs.getString("source", ""));
+                if (notion == null) notion = new Recent(vault.client(), vault.source());
                 Recent.Batch batch = notion.fetch(cursor, view);
+                if (!append) notion.cache(vault, view, batch);
                 runOnUiThread(() -> loaded(batch, append, view, null));
             } catch (Notion.Problem e) {
                 runOnUiThread(() -> loaded(null, append, view, e.getMessage()));
@@ -303,16 +327,17 @@ public final class InboxActivity extends Ui {
         status.setText(error != null ? error : !hasDone ? getString(R.string.need_done) : "Newest first");
         readQueue();
         showBlocked();
-        render();
-        if (!append) list.setSelection(0);
+        // Stay where the person has scrolled to, but show what is new to someone reading the top.
+        boolean top = !list.canScrollVertically(-1);
+        merge();
+        if (top || list.getFirstVisiblePosition() >= rows.getCount()) list.setSelection(0);
         if (refreshAfterLoad) {
             refreshAfterLoad = false;
             load(false);
         }
     }
 
-    private void render() {
-        if (list == null) return;
+    private void controls() {
         active.setSelected(!completed);
         active.setTextColor(completed ? MUTED : MINT);
         active.setBackground(touch(completed ? 0 : 0xff213b38, 10));
@@ -322,8 +347,16 @@ public final class InboxActivity extends Ui {
         filter.setBackground(touch(images ? 0xff225044 : 0xff121820, 10));
         filter.setSelected(images);
         filter.setContentDescription(images ? "Show all ideas" : "Show screenshots only");
+    }
+
+    private void merge() {
+        ideas = Recent.merge(pending, remote, checks);
+        render();
+    }
+
+    private void render() {
         String query = search.getText().toString();
-        rows.items = Recent.merge(pending, remote, query, images, checks, completed);
+        rows.items = Recent.filter(ideas, query, images, completed);
         rows.notifyDataSetChanged();
         more.setVisibility(next == null ? View.GONE : View.VISIBLE);
         more.setEnabled(!loading);
@@ -336,13 +369,12 @@ public final class InboxActivity extends Ui {
         search.clearFocus();
     }
 
-    private static String when(Instant instant) {
+    private String when(Instant instant) {
         if (instant.equals(Instant.EPOCH)) return "";
         ZonedDateTime local = instant.atZone(ZoneId.systemDefault());
         LocalDate today = LocalDate.now();
-        String pattern = local.toLocalDate().equals(today) ? "'Today' · HH:mm"
-                : local.getYear() == today.getYear() ? "d MMM · HH:mm" : "d MMM yyyy · HH:mm";
-        return local.format(DateTimeFormatter.ofPattern(pattern));
+        return local.format(local.toLocalDate().equals(today) ? timeToday
+                : local.getYear() == today.getYear() ? timeThisYear : timeEarlier);
     }
 
     private String timestamp(Recent.Item item) {
@@ -351,10 +383,11 @@ public final class InboxActivity extends Ui {
     }
 
     private final class Rows extends BaseAdapter {
-        List<Recent.Item> items = Collections.emptyList();
+        List<Recent.Row> items = Collections.emptyList();
         @Override public int getCount() { return items.size(); }
-        @Override public Recent.Item getItem(int index) { return items.get(index); }
-        @Override public long getItemId(int index) { return index; }
+        @Override public Recent.Item getItem(int index) { return items.get(index).item; }
+        @Override public long getItemId(int index) { return getItem(index).id().hashCode(); }
+        @Override public boolean hasStableIds() { return true; }
 
         @Override public View getView(int position, View convert, ViewGroup parent) {
             Recent.Item item = getItem(position);
@@ -377,6 +410,11 @@ public final class InboxActivity extends Ui {
                 description.addView(label);
                 add(description, text("", 13, MUTED), 6);
             }
+            // Searching and refreshing mostly bring back rows that are already on screen.
+            Recent.Row entry = items.get(position), last = (Recent.Row) row.getTag();
+            if (entry.time == null) entry.time = timestamp(item);
+            if (last != null && last.item.equals(item) && last.time.equals(entry.time)) return row;
+            row.setTag(entry);
             CheckBox box = (CheckBox) row.getChildAt(0);
             box.setChecked(item.done());
             box.setContentDescription((item.done() ? "Reopen " : "Mark done ") + item.body());
@@ -390,7 +428,7 @@ public final class InboxActivity extends Ui {
             label.setCompoundDrawablesRelativeWithIntrinsicBounds(
                     item.screenshot() ? R.drawable.ic_screenshot : 0, 0, 0, 0);
             TextView meta = (TextView) description.getChildAt(1);
-            meta.setText(timestamp(item));
+            meta.setText(entry.time);
             meta.setTextColor(item.local() || item.syncing() ? GOLD : MUTED);
             return row;
         }

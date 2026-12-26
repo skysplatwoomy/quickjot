@@ -179,4 +179,36 @@ public class RecentTest {
         capture.finish();
         db.close();
     }
+
+    @Test public void theLastPageReopensUntilItsInboxIsDisconnectedOrReplaced() {
+        Context context = RuntimeEnvironment.getApplication();
+        Outbox db = Outbox.get(context);
+        db.getWritableDatabase().delete("notes", null, null);
+        Vault vault = new Vault(context);
+        vault.prefs.edit().clear().putString("secret", "x").putString("source", DeliveryTest.SOURCE).commit();
+        Recent recent = new Recent(new Notion("fake"), DeliveryTest.SOURCE);
+        Recent.Item item = new Recent.Item(PAGE, "c1", "Lake", Instant.parse(NOW), false);
+        Recent.Batch page = new Recent.Batch(List.of(item), null, true);
+        recent.cache(vault, false, page);
+        InboxActivity screen = Robolectric.buildActivity(InboxActivity.class).setup().get();
+        ListView list = screen.findViewById(R.id.results);
+        assertEquals(1, list.getCount());
+        list.getAdapter().getView(0, null, list).findViewById(R.id.tick).performClick();
+        assertEquals(0, list.getCount());
+        screen.finish();
+        assertTrue(Recent.cached(vault, false).items().isEmpty());
+        db.getWritableDatabase().delete("checks", null, null);
+
+        recent.cache(vault, false, page);
+        vault.prefs.edit().putString("source", "another").commit();
+        assertNull(Recent.cached(vault, false));
+        vault.prefs.edit().putString("source", DeliveryTest.SOURCE).commit();
+        vault.disconnect();
+        // The answer to a request that was already on its way.
+        recent.cache(vault, false, page);
+        vault.prefs.edit().putString("secret", "x").commit();
+        assertNull(Recent.cached(vault, false));
+        vault.prefs.edit().clear().commit();
+        db.close();
+    }
 }
