@@ -16,34 +16,35 @@ import java.util.concurrent.FutureTask;
 /** The editor for the icon and for assistants without a session window. Only a screenshot tap saves an image. */
 public class CaptureActivity extends Ui implements Editor.Host {
     private static final int SCREEN_PERMISSION = 71;
-    // Text on its way from the voice session. Never take a draft from an intent: any app can send one.
+    // A draft on its way between the editors. Never take one from an intent: any app can send one.
     private static String handover = "";
     private Editor editor;
     private boolean projecting;
 
-    static void receive(String draft) { handover = draft; }
+    static void receive(String draft) {
+        // An assistant that was refused on the lock screen also hides, with nothing typed.
+        if (!draft.isEmpty()) handover = draft;
+    }
+
+    static String handover() {
+        String draft = handover;
+        handover = "";
+        return draft;
+    }
 
     @Override public void onCreate(Bundle bundle) {
         super.onCreate(bundle);
         setIntent(new Intent());
         editor = new Editor(this, this);
         content(editor);
-        takeDraft();
+        editor.join(handover());
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(new Intent());
-        takeDraft();
+        editor.join(handover());
         editor.focusEditor();
-    }
-
-    private void takeDraft() {
-        String text = handover;
-        handover = "";
-        if (text.isEmpty()) return;
-        String own = editor.text();
-        editor.draft(own.isEmpty() ? text : own + " " + text);
     }
 
     @Override protected void onResume() {

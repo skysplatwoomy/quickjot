@@ -16,13 +16,11 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.Parcelable;
 import android.service.voice.VoiceInteractionService;
 import android.service.voice.VoiceInteractionSession;
 import android.service.voice.VoiceInteractionSessionService;
 import android.util.DisplayMetrics;
 import android.util.Log;
-import android.util.SparseArray;
 import android.view.ContextThemeWrapper;
 import android.view.View;
 import android.view.Window;
@@ -144,6 +142,7 @@ public final class QuickjotAssistant extends VoiceInteractionService {
     private static final class Session extends VoiceInteractionSession {
         private Frame frame = new Frame();
         private Showing showing;
+        private boolean visible;
 
         Session(Context context) {
             super(context);
@@ -183,17 +182,21 @@ public final class QuickjotAssistant extends VoiceInteractionService {
             }
             frame = new Frame();
             if ((flags & SHOW_WITH_SCREENSHOT) == 0) frame.receive(null);
-            if (showing.outdated()) {
-                SparseArray<Parcelable> draft = new SparseArray<>();
-                showing.editor.saveHierarchyState(draft);
+            if (showing.dismissed || showing.outdated()) {
+                String draft = showing.dismissed ? "" : showing.editor.text();
                 setContentView(onCreateContentView());
-                showing.editor.restoreHierarchyState(draft);
+                showing.editor.join(draft);
             }
+            showing.editor.join(CaptureActivity.handover());
             // Left to the framework, showing the window ends in a call that blocks this thread until
             // Android has copied the screenshot. Draw first and let it report the window afterwards.
-            getWindow().show();
-            setUiEnabled(false);
-            showing.editor.postDelayed(() -> setUiEnabled(true), 1000);
+            // A second press finds the window up, and this would take it down for a moment.
+            if (!visible) {
+                visible = true;
+                getWindow().show();
+                setUiEnabled(false);
+                showing.editor.postDelayed(() -> setUiEnabled(true), 1000);
+            }
             showing.editor.shown();
         }
 
@@ -202,9 +205,16 @@ public final class QuickjotAssistant extends VoiceInteractionService {
         @Override public void onBackPressed() { showing.dismiss(); }
 
         @Override public void onHide() {
+            visible = false;
             frame.close();
-            // Home and the lock screen keep a draft, as they would in an activity.
-            if (showing != null && showing.dismissed) setContentView(onCreateContentView());
+            if (showing == null) return;
+            if (!showing.dismissed) {
+                // The draft is being saved with a screenshot. It only comes back if that fails.
+                if (showing.editor.submitting()) return;
+                // Home and the lock screen keep a draft, for whichever editor opens next.
+                if (leaving == null) CaptureActivity.receive(showing.editor.text());
+            }
+            setContentView(onCreateContentView());
         }
 
         @Override public void onDestroy() { frame.close(); }

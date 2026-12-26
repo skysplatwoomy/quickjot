@@ -166,9 +166,12 @@ final class Editor extends FrameLayout implements Kit {
 
     String text() { return field.getText().toString(); }
 
-    void draft(String text) {
-        field.setText(text);
-        field.setSelection(text.length());
+    /** Adds a draft that was left in the other editor. */
+    void join(String draft) {
+        if (draft.isEmpty()) return;
+        String own = text();
+        field.setText(own.isEmpty() ? draft : own + " " + draft);
+        field.setSelection(field.length());
     }
 
     private void error(String message) {

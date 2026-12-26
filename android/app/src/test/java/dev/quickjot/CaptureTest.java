@@ -67,6 +67,7 @@ public class CaptureTest {
         EditText field = first.get().findViewById(R.id.idea);
         assertEquals("Pack the tent", field.getText().toString());
         CaptureActivity.receive("and the stove");
+        CaptureActivity.receive("");
         first.newIntent(new Intent());
         first.newIntent(new Intent());
         assertEquals("Pack the tent and the stove", field.getText().toString());
