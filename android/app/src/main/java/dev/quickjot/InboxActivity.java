@@ -490,8 +490,13 @@ public final class InboxActivity extends Ui {
                     BitmapFactory.Options info = new BitmapFactory.Options();
                     info.inJustDecodeBounds = true;
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.length, info);
-                    if (info.outWidth > 0 && info.outHeight > 0 && info.outWidth <= 3072 && info.outHeight <= 3072)
-                        result = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    if (info.outWidth > 0 && info.outHeight > 0 && info.outWidth <= 3072 && info.outHeight <= 3072) {
+                        // A desktop screenshot is often more than twice as wide as this screen.
+                        int shrink = info.outWidth / getResources().getDisplayMetrics().widthPixels;
+                        info.inSampleSize = Integer.highestOneBit(Math.max(1, shrink));
+                        info.inJustDecodeBounds = false;
+                        result = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, info);
+                    }
                 }
             } catch (RuntimeException | IOException | JSONException | OutOfMemoryError ignored) {}
             Bitmap bitmap = result;
