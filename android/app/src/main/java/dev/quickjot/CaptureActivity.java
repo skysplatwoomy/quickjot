@@ -18,6 +18,7 @@ public class CaptureActivity extends Ui implements Editor.Host {
     private static final int SCREEN_PERMISSION = 71;
     // A draft on its way between the editors. Never take one from an intent: any app can send one.
     private static String handover = "";
+    private static boolean captureNext;
     private Editor editor;
     private boolean projecting;
 
@@ -25,6 +26,9 @@ public class CaptureActivity extends Ui implements Editor.Host {
         // An assistant that was refused on the lock screen also hides, with nothing typed.
         if (!draft.isEmpty()) handover = draft;
     }
+
+    /** The next editor to open asks for a screenshot right away. */
+    static void captureNext() { captureNext = true; }
 
     static String handover() {
         String draft = handover;
@@ -50,6 +54,8 @@ public class CaptureActivity extends Ui implements Editor.Host {
     @Override protected void onResume() {
         super.onResume();
         editor.shown();
+        if (captureNext) editor.post(editor::screenshot);
+        captureNext = false;
     }
 
     @Override public void navigate(Class<? extends Ui> destination) {

@@ -184,7 +184,7 @@ final class Editor extends FrameLayout implements Kit {
         if (!submitting) host.navigate(destination);
     }
 
-    private void screenshot() {
+    void screenshot() {
         if (submitting || host.gone()) return;
         submitting = true;
         field.setEnabled(false);

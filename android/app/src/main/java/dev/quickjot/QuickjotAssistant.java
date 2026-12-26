@@ -89,12 +89,15 @@ public final class QuickjotAssistant extends VoiceInteractionService {
     static final class Frame {
         final OffsetDateTime captured = OffsetDateTime.now();
         private final Handler handler = new Handler(Looper.getMainLooper());
+        private final Runnable timeout = this::close;
         private final Runnable waitForImage = this::notifyListener;
         private boolean ready, closed;
         private Bitmap bitmap;
         private FutureTask<byte[]> jpeg;
         private Future<?> ahead;
         private Runnable listener;
+
+        Frame() { handler.postDelayed(timeout, 120_000); }
 
         void receive(Bitmap value) {
             if (closed || ready) return;
@@ -123,10 +126,12 @@ public final class QuickjotAssistant extends VoiceInteractionService {
 
         Bitmap image() { return bitmap; }
         FutureTask<byte[]> jpeg() { return jpeg; }
+        boolean closed() { return closed; }
 
         void close() {
             if (closed) return;
             closed = true;
+            handler.removeCallbacks(timeout);
             // Only the head start. A tap that is already saving holds the task and finishes it.
             if (ahead != null) ahead.cancel(false);
             bitmap = null;
@@ -208,11 +213,11 @@ public final class QuickjotAssistant extends VoiceInteractionService {
             visible = false;
             frame.close();
             if (showing == null) return;
-            if (!showing.dismissed) {
+            if (!showing.dismissed && leaving == null) {
                 // The draft is being saved with a screenshot. It only comes back if that fails.
                 if (showing.editor.submitting()) return;
                 // Home and the lock screen keep a draft, for whichever editor opens next.
-                if (leaving == null) CaptureActivity.receive(showing.editor.text());
+                CaptureActivity.receive(showing.editor.text());
             }
             setContentView(onCreateContentView());
         }
@@ -243,16 +248,25 @@ public final class QuickjotAssistant extends VoiceInteractionService {
 
             // The activity editor goes underneath with the draft, so closing the inbox returns to it.
             @Override public void navigate(Class<? extends Ui> destination) {
+                leave(new Intent(getContext(), CaptureActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        new Intent(getContext(), destination));
+            }
+
+            private void leave(Intent... activities) {
                 if (leaving != null) return;
                 leaving = this::dismiss;
                 CaptureActivity.receive(editor.text());
-                getContext().startActivities(new Intent[]{
-                        new Intent(getContext(), CaptureActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        new Intent(getContext(), destination)});
+                getContext().startActivities(activities);
             }
 
             @Override public void screenshot() {
                 Frame current = frame;
+                if (current.closed()) {
+                    // The still has expired. Only an activity can ask Android for a new picture.
+                    CaptureActivity.captureNext();
+                    leave(new Intent(getContext(), CaptureActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return;
+                }
                 current.whenReady(() -> {
                     if (dismissed) return;
                     FutureTask<byte[]> jpeg = current.jpeg();
