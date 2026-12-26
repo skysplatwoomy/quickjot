@@ -127,7 +127,7 @@ The queue is a regular SQLite database. Use device encryption if you need protec
 
 Each submission has its own random UUID. Before a create request, Quickjot records the attempt on disk. A retry queries **Capture ID** first. If the lookup fails, the idea stays queued. After an unclear response, two separate negative lookups are required before sending again. If Notion explicitly reports a committed write, Quickjot keeps checking for that row without posting it again. This reduces duplicate risk without promising exactly-once delivery across a network failure. Don’t change or remove Capture IDs during reconciliation.
 
-An Android screenshot is stored as a JPEG alongside its caption until the page syncs. The queue also keeps each pending checkbox change with the idea title, time and identifiers needed to retry. A successful sync removes the corresponding queue entry. The list and screenshot previews are loaded on demand. Offline, you can see pending work and whatever the open inbox has already loaded. Synced history lives in Notion.
+An Android screenshot is stored as a JPEG alongside its caption until the page syncs. The queue also keeps each pending checkbox change with the idea title, time and identifiers needed to retry. A successful sync removes the corresponding queue entry. The list and screenshot previews are loaded on demand. On Linux and Android, the newest ideas you last loaded stay in memory, never on disk, until Quickjot stops. Offline, you can see pending work and whatever is already loaded. Synced history lives in Notion.
 
 If a local save fails, copy the text somewhere safe before closing the editor, free some space and try again. Each submission can contain up to 20,000 characters.
 
