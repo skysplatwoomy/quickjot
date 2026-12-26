@@ -82,10 +82,11 @@ final class Outbox extends SQLiteOpenHelper {
         getWritableDatabase().insertOrThrow("notes", null, values);
     }
 
-    void warm() {
-        UUID.randomUUID();
+    /** Opens the queue and loads the clock and random source, so that a save pays only for its own commit. */
+    int open() {
         OffsetDateTime.now().format(TIME);
-        count();
+        UUID.randomUUID();
+        return count();
     }
 
     int count() {

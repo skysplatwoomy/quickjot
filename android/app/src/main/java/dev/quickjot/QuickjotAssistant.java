@@ -50,7 +50,7 @@ public final class QuickjotAssistant extends VoiceInteractionService {
     private void warm() {
         if (Build.VERSION.SDK_INT < 31) return;
         Screenshots.DISK.execute(() -> {
-            try { Outbox.get(this).warm(); } catch (SQLException ignored) {} // The editor reports it when opened.
+            try { Outbox.get(this).open(); } catch (SQLException ignored) {} // The editor reports it when opened.
         });
         DisplayMetrics screen = getResources().getDisplayMetrics();
         int w = screen.widthPixels, h = screen.heightPixels;

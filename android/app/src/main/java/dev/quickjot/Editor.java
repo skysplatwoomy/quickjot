@@ -128,7 +128,7 @@ final class Editor extends FrameLayout implements Kit {
         Context app = getContext().getApplicationContext();
         Screenshots.DISK.execute(() -> {
             try {
-                int count = Outbox.get(app).count();
+                int count = Outbox.get(app).open();
                 boolean connected = new Vault(app).connected();
                 post(() -> status(count, connected));
                 if (count > 0) SyncJob.request(app);
