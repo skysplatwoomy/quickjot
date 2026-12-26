@@ -1,0 +1,143 @@
+namespace core
+
+/// Runs `code` with the real `quickjot.worker` imported and `input` on stdin, both in hexadecimal.
+fn real(code: str, input: [u8]) -> Vec<u8> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("/usr/bin/python3")
+    std.sys.arg(mut command, "-c")
+    std.sys.arg(mut command, "import io, sys, struct; sys.path.insert(0, '../desktop'); sys.dont_write_bytecode = True\nfrom datetime import *; from quickjot import worker, recent\nsource, out = io.BytesIO(bytes.fromhex(sys.argv[1])), io.BytesIO()\nwork = worker.Worker(None, None, out)\n$code\nprint(out.getvalue().hex())")
+    let digits = "0123456789abcdef"
+    let hex = std.bytes.Bytes.new()
+    for i in 0..input.len() {
+        hex.push_byte(digits.byte((input[i] >> 4).to_u64()))
+        hex.push_byte(digits.byte((input[i] & 15).to_u64()))
+    }
+    std.sys.arg(mut command, hex.to_str() ?? "")
+    let text = std.sys.Process.run(command)?.stdout.trim()
+    let bytes: Vec<u8> = []
+    for i in 0..text.len() / 2 {
+        bytes.push(((digits.find(text[i * 2..i * 2 + 1]) ?? 0) * 16 + (digits.find(text[i * 2 + 1..i * 2 + 2]) ?? 0)).to_u8())
+    }
+    bytes
+}
+
+test "Python reads every command" {
+    provide { Posix, std.sys.Host } {
+        let worker = Worker.new("")
+        worker.send(.Wake)
+        worker.send(.Retry)
+        worker.send(.Online)
+        worker.send(.Disconnect)
+        worker.send(.Connect { token: "té", link: "" })
+        worker.send(.Read { request: 7, cursor: "", done: true })
+        worker.send(.Read { request: 8, cursor: "next", done: false })
+        worker.send(.Preview { request: 9, id: "idea", page: "page" })
+        let _ = real("got = list(iter(lambda: worker.read(source), None))\nassert got == [('wake',), ('retry',), ('online',), ('disconnect',), ('connect', 'té', ''), ('read', 7, (None, True)), ('read', 8, ('next', False)), ('read', 9, recent.Entry('idea', '', recent.EPOCH, 'page'))], got", worker.outgoing)?
+        worker.stop()
+    }
+}
+
+test "every event from Python arrives" {
+    provide { Posix, std.sys.Host } {
+        let worker = Worker.new("")
+        worker.incoming.push_bytes(real("work.state('ready', None, False, '')\nwork.state('error', worker.sync.Inbox('0f054836-0dee-4f35-b200-a6e1e16ed00d', ''), True, 'No – wait')\nwork.page(7, recent.Batch([recent.Entry('a', 'Straße', datetime.fromtimestamp(1.5, timezone.utc), 'p', True, False), recent.Entry('b', '', recent.EPOCH, '', False, True)], 'next', True), '')\nwork.page(8, None, 'Busy')\nwork.image(9, bytes(range(256)), '')\nwork.image(10, None, 'Gone')".replace("worker.sync.Inbox", "__import__('quickjot.sync').sync.Inbox"), [])?)
+        let events: Vec<Event> = []
+        // Bytes arrive in any portions.
+        let whole = std.mem.replace(mut worker.incoming, std.bytes.Bytes.new())
+        for i in 0..whole.len() {
+            worker.incoming.push_byte(whole.view_of()[i])
+            worker.parse(mut events)?
+        }
+        assert events.len() == 6 && worker.incoming.is_empty()
+        assert events[0] is .State { state: "ready", url: "", connected: false, error: "" }
+        assert events[1] is .State { state: "error", url: "https://www.notion.so/0f0548360dee4f35b200a6e1e16ed00d", connected: true, error: "No – wait" }
+        if events[2] is .Page { request, entries, cursor, has_done, error } {
+            assert request == 7 && cursor == "next" && has_done && error == "" && entries.len() == 2
+            assert entries[0].id == "a" && entries[0].body == "Straße" && entries[0].page == "p" && entries[0].captured == 1500
+            assert entries[0].screenshot && !entries[0].done && !entries[1].screenshot && entries[1].done && entries[1].captured == 0
+            assert filter(entries, "STRASSE", false, false) == [0]
+        } else {
+            assert false
+        }
+        assert events[3] is .Page { request: 8, error: "Busy", has_done: false, .. }
+        assert events[4] is .Image { request: 9, bytes, .. } && bytes.len() == 256 && bytes[255] == 255
+        assert events[5] is .Image { request: 10, error: "Gone", .. }
+        worker.stop()
+    }
+}
+
+test "a frame that lies about its size is refused" {
+    let frame: [u8; 9] = ['s', 200, 0, 0, 0, 'r', 'e', 'a', 'd']
+    for size in 0..frame.len() + 1 { assert (try decode(frame[..size])) is .Err(_) }
+    let page: [u8; 5] = ['l', 1, 0, 0, 0]
+    assert (try decode(page)) is .Err(_) && (try decode(std.bytes.of_str("?"))) is .Err(_)
+}
+
+/// Answers a read with 3 MB and dies when told to connect.
+const FAKE: str = "import os, sys\ndef main():\n    out = sys.stdout.buffer\n    size = 0\n    while size := int.from_bytes(sys.stdin.buffer.read(4), 'little'):\n        data = sys.stdin.buffer.read(size)\n        if data[:1] == b'c': os._exit(3)\n        if data[:1] == b'p':\n            data = b'p' + data[1:5] + bytes(4) + b'x' * 3000000\n            out.write(len(data).to_bytes(4, 'little') + data); out.flush()\n        if data[:1] == b'w':\n            text = str(os.getpid()).encode()\n            data = b's' + len(text).to_bytes(4, 'little') + text + bytes(9)\n            out.write(len(data).to_bytes(4, 'little') + data); out.flush()\n"
+
+/// Waits as the event loop does, for at most `ms`.
+fn next(mut worker: Worker, ms: i32) -> Vec<Event> needs { Posix, std.sys.Clock } {
+    let ready = Ready { events: 0, data: 0, more: 0 }
+    let outer = Posix.epoll(EPOLL_CLOEXEC)
+    watch(outer, worker.fd(), READABLE)
+    let events: Vec<Event> = []
+    while events.is_empty() && Posix.wait(outer, mut ready, 1, ms) == 1 { events = worker.drain() }
+    let _ = Posix.close(outer)
+    events
+}
+
+fn fake_app(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/quickjot")?
+    std.sys.write_text("$dir/quickjot/worker.py", FAKE)?
+}
+
+test "a worker answers, dies, fails what was in flight and comes back" {
+    provide { Posix, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("qj")?
+        defer temp.close() ?? {}
+        fake_app(temp.path())?
+        let worker = Worker.new(temp.path())
+        // Sent before it runs.
+        worker.send(.Preview { request: 1, id: "", page: "" })
+        assert next(mut worker, 50).is_empty()
+        let fd = worker.fd()
+        worker.spawn()
+        let events = next(mut worker, 5000)
+        assert events.len() == 1 && events[0] is .Image { request: 1, bytes, error: "" } && bytes.len() == 3_000_000
+        worker.send(.Wake)
+        events = next(mut worker, 5000)
+        let first = worker.pid
+        assert events.len() == 1 && events[0] is .State { state, .. } && state == "$first"
+        worker.send(.Connect { token: "t", link: "" })
+        worker.send(.Read { request: 2, cursor: "", done: false })
+        worker.send(.Preview { request: 3, id: "", page: "" })
+        events = next(mut worker, 5000)
+        assert events.len() == 4 && events[3] is .Exited
+        assert events[0] is .Page { request: 2, error: "Couldn’t load ideas. Try Refresh.", .. }
+        assert events[1] is .Image { request: 3, error: "Preview unavailable.", .. }
+        assert events[2] is .State { state: "failed", error: "Connection failed.", .. }
+        // It restarts after a second and then has what was sent meanwhile.
+        worker.send(.Wake)
+        let before = std.sys.Clock.now()
+        events = next(mut worker, 5000)
+        assert std.sys.Clock.now() - before > 900_000_000
+        assert events.len() == 1 && events[0] is .State { state, .. } && state == "${worker.pid}" && worker.pid != first
+        assert worker.fd() == fd
+        let last = worker.pid
+        worker.stop()
+        assert Posix.kill(last, 0) == -1
+    }
+}
+
+test "a worker that cannot start keeps failing politely" {
+    provide { Posix, std.sys.Host } {
+        let worker = Worker.new("/nonexistent")
+        worker.send(.Read { request: 2, cursor: "", done: false })
+        worker.spawn()
+        let events = next(mut worker, 5000)
+        assert events.len() == 2 && events[0] is .Page { request: 2, .. } && events[1] is .Exited
+        events = next(mut worker, 5000)
+        assert events.len() == 1 && events[0] is .Exited && worker.pause == 4
+        worker.stop()
+    }
+}

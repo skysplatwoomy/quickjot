@@ -1,0 +1,529 @@
+namespace ui
+
+/// Everything the windows draw and talk through.
+pub bundle Screen = { X, C, Cairo, Pango }
+
+/// The connection to the X server and what the client knows about the desktop.
+pub struct Desk {
+    pub d: u64
+    pub screen: i32
+    pub root: u64
+    pub atoms: Atoms
+    /// A visual with an alpha channel, or none.
+    pub glass: Option<VisualInfo>
+    /// Device pixels in a design pixel.
+    pub scale: f64
+    pub smoothing: Smoothing
+    /// A compositor blends windows, so the popup can have a shadow and soft corners.
+    pub composited: bool
+    /// Never shown. Owns selections, leads the window group and takes timestamps.
+    pub leader: u64
+    /// The server time of the last input.
+    pub time: u64
+    pub pointer: (i32, i32)
+    /// Device pixels, the primary one first.
+    priv monitors: Vec<Rect>
+    priv fixes: i32
+    priv randr: i32
+}
+
+/// Fails with nothing when there is no usable display.
+pub fn Desk.open() -> Option<Desk> needs { Screen, std.sys.Env, std.mem.Arena } {
+    let d = X.open(.None)
+    if d == 0 { return .None }
+    X.on_error(X.ignore_errors())
+    let screen = X.screen(d)
+    let root = X.root(d)
+    let atoms = Atoms.intern(d, screen)
+    let info = VisualInfo {}
+    let glass: Option<VisualInfo> = if X.match_visual(d, screen, 32, 4, mut info) != 0 { .Some(info) } else { .None }
+    if glass is .None && X.default_depth(d, screen) != 24 {
+        X.close(d)
+        return .None
+    }
+    let leader = X.create_window(d, root, -10, -10, 1, 1, 0, 0, 2, 0, 0x800, WindowAttributes { events: 0x40_0000 })
+    let base = Int {}
+    let errors = Int {}
+    let fixes = if X.has_fixes(d, mut base, mut errors) != 0 { base.value } else { -100 }
+    if fixes >= 0 { X.watch_owner(d, leader, atoms.compositor, 7) }
+    let randr = if X.has_randr(d, mut base, mut errors) != 0 { base.value } else { -100 }
+    if randr >= 0 { X.watch_screens(d, leader, 1) }
+    let desk = Desk {
+        d, screen, root, atoms, glass, scale: 1.0, smoothing: Smoothing {}, composited: X.owner(d, atoms.compositor) != 0, leader, time: 0,
+        pointer: (0, 0), monitors: [], fixes, randr,
+    }
+    desk.read_resources()
+    desk.read_monitors()
+    .Some(move desk)
+}
+
+/// Reads the desktop's font settings. The scale follows Qt's rule: the font resolution over 96, rounded to a whole
+/// number, times QT_SCALE_FACTOR.
+priv fn Desk.read_resources(mut desk: Desk) needs { Screen, std.sys.Env } {
+    let dpi = 96.0
+    let resources = desk.text_property(desk.root, A_RESOURCE_MANAGER)
+    for line in resources.lines() {
+        if !line.starts_with("Xft.") { continue }
+        let colon = line.find(":") ?? 0
+        let value = line[colon + 1..].trim()
+        match line[4..std.num.max(colon, 4)].clone() {
+            "dpi" => dpi = std.num.parse_f64(value) catch { std.Malformed { .. } => 96.0 }
+            "antialias" => if value == "0" || value == "false" { desk.smoothing.antialias = 1 }
+            "hintstyle" => desk.smoothing.hinting = match value {
+                "hintnone" => 1, "hintslight" => 2, "hintmedium" => 3, "hintfull" => 4, _ => 0
+            }
+            "rgba" => {
+                let order: i32 = match value { "rgb" => 1, "bgr" => 2, "vrgb" => 3, "vbgr" => 4, _ => 0 }
+                desk.smoothing.subpixels = order
+                if desk.smoothing.antialias != 1 { desk.smoothing.antialias = if order > 0 { 3 } else { 2 } }
+            }
+            _ => {}
+        }
+    }
+    let asked = std.num.parse_f64(std.sys.Env.var("QT_SCALE_FACTOR") ?? "1") catch { std.Malformed { .. } => 1.0 }
+    let scale = std.num.max((dpi / 96.0 + 0.5).floor(), 1.0) * (if asked > 0.0 { asked } else { 1.0 })
+    desk.scale = std.num.clamp(scale, 0.5, 8.0)
+}
+
+priv fn Desk.read_monitors(mut desk: Desk) needs { Screen } {
+    desk.monitors.clear()
+    let count = Int {}
+    let list = if desk.randr >= 0 { X.monitors(desk.d, desk.root, 1, mut count) } else { 0 }
+    let size = std.mem.size_of<MonitorInfo>()
+    for i in 0..count.value {
+        let m = MonitorInfo {}
+        C.copy_monitor(mut m, list + i.to_u64() * size, std.ffi.CSize.from_u64(size))
+        let area = Rect { x: m.x, y: m.y, w: m.w, h: m.h }
+        desk.monitors.push(area)
+        if m.primary != 0 { desk.monitors.swap(0, desk.monitors.len() - 1) }
+    }
+    if list != 0 { X.free_monitors(list) }
+    if desk.monitors.is_empty() {
+        desk.monitors.push(Rect { w: X.width(desk.d, desk.screen), h: X.height(desk.d, desk.screen) })
+    }
+}
+
+/// Handles the events that are about the desktop. True when the popup has to be drawn again.
+pub fn Desk.on_event(mut desk: Desk, mut event: Event) -> bool needs { Screen } {
+    let kind = event.kind()
+    if kind == desk.randr || kind == desk.randr + 1 {
+        X.update_screens(mut event)
+        desk.read_monitors()
+    } else if kind == desk.fixes {
+        let composited = event.word(48) != 0
+        let changed = composited != desk.composited
+        desk.composited = composited
+        return changed
+    }
+    false
+}
+
+/// Asks for the server's time and the pointer in one round trip.
+pub fn Desk.refresh(mut desk: Desk) needs { Screen } {
+    X.set_words(desk.d, desk.leader, desk.atoms.timestamp, A_INTEGER, 32, 2, [], 0)
+    let word = Word {}
+    let child = Word {}
+    let x = Int {}
+    let y = Int {}
+    let skip = Int {}
+    let other = Int {}
+    let mask = Int {}
+    X.pointer(desk.d, desk.root, mut word, mut child, mut x, mut y, mut skip, mut other, mut mask)
+    desk.pointer = (x.value, y.value)
+    let event = Event.empty()
+    while X.take_type(desk.d, desk.leader, PROPERTY, mut event) != 0 { desk.time = event.word(48) }
+}
+
+/// The monitor under the pointer, and the part of it that panels leave free. Device pixels.
+pub fn Desk.place(desk: Desk) -> (Rect, Rect) needs { Screen } {
+    let monitor = desk.monitors[0]
+    for m in desk.monitors { if m.contains(desk.pointer.0, desk.pointer.1) { monitor = m } }
+    // Work areas are for the whole desktop, which says little about one of several monitors. Qt ignores them too.
+    if desk.monitors.len() > 1 { return (monitor, monitor) }
+    let area = desk.words(desk.root, desk.atoms.net_workarea, 4)
+    if area.len() < 4 { return (monitor, monitor) }
+    let work = Rect { x: area[0].to_i32(), y: area[1].to_i32(), w: area[2].to_i32(), h: area[3].to_i32() }
+    let free = work.clip(monitor)
+    (monitor, if free.is_empty() { monitor } else { free })
+}
+
+/// The first `count` numbers of a property.
+pub fn Desk.words(desk: Desk, window: u64, name: u64, count: u64) -> Vec<u64> needs { Screen } {
+    let (data, items, format, _) = desk.read(window, name, 0, count.to_i64(), false)
+    let into: Vec<u64> = []
+    if format == 32 {
+        into = Vec.filled(items, 0u64)
+        C.copy_words(mut into, data, std.ffi.CSize.from_u64(items * 8))
+    }
+    if data != 0 { X.free(data) }
+    into
+}
+
+pub fn Desk.text_property(desk: Desk, window: u64, name: u64) -> str needs { Screen } {
+    let (data, items, format, _) = desk.read(window, name, 0, 0x10_0000, false)
+    let text = if format == 8 { std.text.from_utf8_lossy(c_bytes(data, items)) } else { "" }
+    if data != 0 { X.free(data) }
+    text
+}
+
+pub fn Desk.set(desk: Desk, window: u64, name: u64, kind: u64, values: [u64]) needs { Screen } {
+    X.set_words(desk.d, window, name, kind, 32, 0, values, values.len().to_i32())
+}
+
+/// A property as C memory the caller frees: the address, the number of items, their size in bits and the type.
+pub fn Desk.read(desk: Desk, window: u64, name: u64, offset: i64, length: i64, delete: bool) -> (u64, u64, i32, u64)
+    needs { Screen } {
+    let kind = Word {}
+    let format = Int {}
+    let items = Word {}
+    let left = Word {}
+    let data = Word {}
+    let failed = X.property(
+        desk.d, window, name, offset, length, if delete { 1 } else { 0 }, 0, mut kind, mut format, mut items, mut left,
+        mut data,
+    )
+    if failed != 0 { (0, 0, 0, 0) } else { (data.value, items.value, format.value, kind.value) }
+}
+
+/// How the window manager should treat a window.
+@derive(Copy, Eq)
+pub enum Role { Popup, Dialog, Tip, Menu }
+
+/// Shown over everything without asking the window manager.
+priv fn Role.floats(role: Role) -> bool { role is .Tip | .Menu }
+
+/// A window, and the picture of it that the server keeps. Drawing goes to a canvas in this process, then the
+/// damaged part to a pixmap. The pixmap is also the window's background, so the server shows the window complete
+/// the moment it is mapped and repairs it without asking.
+pub struct Pane {
+    /// 0 until the first `size`.
+    pub window: u64
+    /// Design pixels.
+    pub w: i32
+    pub h: i32
+    pub scale: f64
+    /// Mapped, or about to be.
+    pub shown: bool
+    pub focused: bool
+    /// What `present` still has to send.
+    pub damage: Rect
+    /// The window has not heard of its new size.
+    pub resized: bool
+    pub role: Role
+    /// The smallest size that the person can give a dialog.
+    pub least: (i32, i32)
+    /// The server has not heard of the new pixmap.
+    priv renewed: bool
+    /// Device pixels that the canvas has. The window may use fewer.
+    priv room: (i32, i32)
+    priv title: std.ffi.CStr
+    priv visual: u64
+    priv depth: i32
+    priv gc: u64
+    priv pixmap: u64
+    priv surface: u64
+    priv image: u64
+    priv cr: u64
+    priv cursor: u32
+}
+
+const EVENTS: i64 = 0x20_807f
+
+/// Asks nothing of the server yet.
+pub fn Pane.new(role: Role, title: std.ffi.CStr) -> Pane {
+    Pane {
+        window: 0, w: 0, h: 0, scale: 1.0, shown: false, focused: false, damage: Rect {}, resized: false, role,
+        least: (0, 0), renewed: false, room: (0, 0), title,
+        visual: 0, depth: 24, gc: 0, pixmap: 0, surface: 0, image: 0, cr: 0, cursor: 0,
+    }
+}
+
+priv fn Pane.create(mut pane: Pane, desk: Desk) needs { Screen, std.sys.Env } {
+    pane.visual = X.default_visual(desk.d, desk.screen)
+    if desk.glass is .Some(info) && (pane.role is .Popup | .Menu || X.default_depth(desk.d, desk.screen) != 24) {
+        pane.visual = info.visual
+        pane.depth = 32
+    }
+    let attributes = WindowAttributes {
+        bit_gravity: 1, override_redirect: if pane.role.floats() { 1 } else { 0 },
+        // The person can resize a dialog, so it has to hear of that.
+        events: if pane.role is .Dialog { EVENTS | 0x2_0000 } else { EVENTS },
+        colormap: X.create_colormap(desk.d, desk.root, pane.visual, 0),
+    }
+    // Border pixel, bit gravity, override redirect, events and colour map.
+    pane.window = X.create_window(desk.d, desk.root, 0, 0, 1, 1, 0, pane.depth, 1, pane.visual, 0x2a18, attributes)
+    pane.describe(desk, pane.title)
+    if pane.role is .Dialog { pane.wear_mark(desk) }
+}
+
+/// The properties that never change.
+priv fn Pane.describe(pane: Pane, desk: Desk, title: std.ffi.CStr) needs { Screen, std.sys.Env } {
+    let a = desk.atoms
+    let w = pane.window
+    let bytes = c_bytes(title.as_ptr(), C.length(title.as_ptr()).to_u64())
+    X.set_bytes(desk.d, w, A_WM_NAME, A_STRING, 8, 0, bytes, bytes.len().to_i32())
+    X.set_bytes(desk.d, w, a.net_name, a.utf8, 8, 0, bytes, bytes.len().to_i32())
+    let class = b"quickjot\0Quickjot\0"
+    X.set_bytes(desk.d, w, A_WM_CLASS, A_STRING, 8, 0, class, class.len().to_i32())
+    let host = try std.sys.Env.hostname()
+    if host is .Ok(machine) {
+        X.set_bytes(desk.d, w, A_WM_CLIENT_MACHINE, A_STRING, 8, 0, machine, machine.len().to_i32())
+    }
+    desk.set(w, a.net_pid, A_CARDINAL, [C.pid().to_u64()])
+    desk.set(w, a.protocols, A_ATOM, [a.delete_window, a.ping])
+    desk.set(w, a.leader, A_WINDOW, [desk.leader])
+    // Takes the keyboard focus, starts as a normal window, belongs to the leader's group.
+    desk.set(w, A_WM_HINTS, A_WM_HINTS, [0x43, 1, 1, 0, 0, 0, 0, 0, desk.leader])
+    match pane.role {
+        .Popup => {
+            desk.set(w, a.net_type, A_ATOM, [a.net_type_utility, a.kde_override, a.net_type_normal])
+            desk.set(w, a.motif_hints, a.motif_hints, [2, 1, 0, 0, 0])
+            desk.set(w, A_WM_TRANSIENT_FOR, A_WINDOW, [desk.leader])
+        }
+        .Dialog => {
+            desk.set(w, a.net_type, A_ATOM, [a.net_type_normal])
+            desk.set(w, a.motif_hints, a.motif_hints, [3, 0x3e, 0x7e, 0, 0])
+        }
+        .Tip => desk.set(w, a.net_type, A_ATOM, [a.net_type_tooltip])
+        .Menu => desk.set(w, a.net_type, A_ATOM, [a.net_type_menu])
+    }
+}
+
+/// Gives the window the mark as its icon, in the sizes that panels and window lists use.
+priv fn Pane.wear_mark(pane: Pane, desk: Desk) needs { Screen } {
+    let icon: Vec<u64> = []
+    for size in [16i32, 24, 32, 48, 64] {
+        let surface = Cairo.image(0, size, size)
+        let cr = Cairo.create(surface)
+        Painter { cr }.glyph(.Mark, 0, 0, size)
+        Cairo.free(cr)
+        Cairo.finish_writes(surface)
+        let count = (size * size).to_u64()
+        let pixels = Vec.filled(count, 0u32)
+        C.copy_ints(mut pixels, Cairo.data(surface), std.ffi.CSize.from_u64(count * 4))
+        Cairo.free_surface(surface)
+        icon.push(size.to_u64())
+        icon.push(size.to_u64())
+        for pixel in pixels { icon.push(straight(pixel)) }
+    }
+    desk.set(pane.window, desk.atoms.net_icon, A_CARDINAL, icon)
+}
+
+/// Cairo's colours are already multiplied with their alpha. Icons want them plain.
+priv fn straight(pixel: u32) -> u64 {
+    let alpha = pixel >> 24
+    if alpha == 0 { return 0 }
+    let out: u32 = alpha << 24
+    for shift in [0u32, 8, 16] { out = out | std.num.min((pixel >> shift & 0xff) * 255 / alpha, 255) << shift }
+    out.to_u64()
+}
+
+/// Device pixels for design pixels.
+pub fn Pane.px(pane: Pane, design: i32) -> i32 { (design.to_f64() * pane.scale + 0.5).floor().to_i32() }
+/// Design pixels for a device position.
+pub fn Pane.unpx(pane: Pane, device: i32) -> i32 { (device.to_f64() / pane.scale).floor().to_i32() }
+
+/// Where a device position in the window is on the screen.
+pub fn Pane.on_screen(pane: Pane, desk: Desk, x: i32, y: i32) -> (i32, i32) needs { Screen } {
+    let to_x = Int {}
+    let to_y = Int {}
+    let child = Word {}
+    let _ = X.translate(desk.d, pane.window, desk.root, x, y, mut to_x, mut to_y, mut child)
+    (to_x.value, to_y.value)
+}
+
+/// Where the pointer is in the window, as of the last `Desk.refresh`.
+pub fn Pane.local(pane: Pane, desk: Desk) -> (i32, i32) needs { Screen } {
+    let x = Int {}
+    let y = Int {}
+    let child = Word {}
+    let _ = X.translate(desk.d, desk.root, pane.window, desk.pointer.0, desk.pointer.1, mut x, mut y, mut child)
+    (pane.unpx(x.value), pane.unpx(y.value))
+}
+
+/// Gives the window a new size, all of it damaged. The window follows with `present`. The canvas only ever grows:
+/// fresh memory costs more than drawing on it.
+pub fn Pane.size(mut pane: Pane, desk: Desk, w: i32, h: i32) needs { Screen, std.sys.Env } {
+    if pane.window == 0 { pane.create(desk) }
+    if pane.pixmap != 0 && pane.w == w && pane.h == h && pane.scale == desk.scale { return }
+    let same = pane.scale == desk.scale
+    pane.scale = desk.scale
+    pane.w = w
+    pane.h = h
+    pane.resized = true
+    let (across, down) = (pane.px(w), pane.px(h))
+    if !(same && across <= pane.room.0 && down <= pane.room.1) { pane.renew_canvas(desk, across, down) }
+    pane.damage = pane.bounds()
+}
+
+priv fn Pane.renew_canvas(mut pane: Pane, desk: Desk, w: i32, h: i32) needs { Screen } {
+    if pane.pixmap != 0 {
+        Cairo.free(pane.cr)
+        Cairo.free_surface(pane.surface)
+        X.free(pane.image)
+        X.free_pixmap(desk.d, pane.pixmap)
+    }
+    pane.room = (w, h)
+    pane.renewed = true
+    pane.pixmap = X.create_pixmap(desk.d, pane.window, w.to_u32(), h.to_u32(), pane.depth.to_u32())
+    if pane.gc == 0 {
+        pane.gc = X.create_gc(desk.d, pane.pixmap, 0, 0)
+        // Otherwise every copy to the screen is answered with an event.
+        X.report_exposures(desk.d, pane.gc, 0)
+    }
+    pane.surface = Cairo.image(if pane.depth == 32 { 0 } else { 1 }, w, h)
+    pane.image = X.create_image(
+        desk.d, pane.visual, pane.depth.to_u32(), 2, 0, Cairo.data(pane.surface), w.to_u32(), h.to_u32(), 32,
+        Cairo.stride(pane.surface),
+    )
+    pane.cr = Cairo.create(pane.surface)
+    Cairo.scale(pane.cr, pane.scale, pane.scale)
+}
+
+/// Takes over a size that the window already has, in device pixels. False when it is no news.
+pub fn Pane.follow(mut pane: Pane, desk: Desk, w: i32, h: i32) -> bool needs { Screen, std.sys.Env } {
+    // While a resize of ours is on its way, the server still reports older sizes.
+    if pane.resized || pane.px(pane.w) == w && pane.px(pane.h) == h { return false }
+    pane.size(desk, pane.unpx(w), pane.unpx(h))
+    pane.resized = false
+    true
+}
+
+pub fn Pane.bounds(pane: Pane) -> Rect { Rect { w: pane.w, h: pane.h } }
+
+pub fn Pane.touch(mut pane: Pane, r: Rect) { pane.damage = pane.damage.union(r.clip(pane.bounds())) }
+
+/// A painter that keeps to the damaged part. End it with `present`.
+pub fn Pane.painter(pane: Pane) -> Painter needs { Screen } {
+    let p = Painter { cr: pane.cr }
+    p.clip(pane.damage)
+    p
+}
+
+/// The canvas's memory and the bytes in a row, for writing pixels without Cairo.
+pub fn Pane.canvas(pane: Pane) -> (u64, u64) needs { Screen } {
+    Cairo.finish_writes(pane.surface)
+    (Cairo.data(pane.surface), Cairo.stride(pane.surface).to_u64())
+}
+
+pub fn Pane.canvas_written(pane: Pane) needs { Screen } { Cairo.wrote(pane.surface) }
+
+/// Sends what was drawn to the server and, when the window is up, on to the screen.
+pub fn Pane.present(mut pane: Pane, desk: Desk) needs { Screen } {
+    Cairo.restore(pane.cr)
+    let r = pane.device(pane.damage)
+    pane.damage = Rect {}
+    if r.is_empty() { return }
+    Cairo.finish_writes(pane.surface)
+    X.put_image(desk.d, pane.pixmap, pane.gc, pane.image, r.x, r.y, r.x, r.y, r.w.to_u32(), r.h.to_u32())
+    if !pane.shown { return }
+    // Whatever a resize uncovers already has its picture.
+    if pane.renewed { X.set_background(desk.d, pane.window, pane.pixmap) }
+    pane.renewed = false
+    if pane.resized {
+        pane.hint_size(desk, .None)
+        X.resize(desk.d, pane.window, pane.px(pane.w).to_u32(), pane.px(pane.h).to_u32())
+        pane.resized = false
+    }
+    X.copy_area(desk.d, pane.pixmap, pane.window, pane.gc, r.x, r.y, r.w.to_u32(), r.h.to_u32(), r.x, r.y)
+}
+
+/// The device pixels that a design rectangle touches.
+pub fn Pane.device(pane: Pane, r: Rect) -> Rect {
+    let x = (r.x.to_f64() * pane.scale).floor().to_i32()
+    let y = (r.y.to_f64() * pane.scale).floor().to_i32()
+    let right = std.num.min((r.right().to_f64() * pane.scale).ceil().to_i32(), pane.px(pane.w))
+    let bottom = std.num.min((r.bottom().to_f64() * pane.scale).ceil().to_i32(), pane.px(pane.h))
+    Rect { x, y, w: right - x, h: bottom - y }
+}
+
+/// Lets clicks and pixels through outside a rounded box, for screens without a compositor.
+pub fn Pane.shape(pane: Pane, desk: Desk, box: Option<Rect>, radius: i32) needs { Screen } {
+    let .Some(card) = box else {
+        X.unshape(desk.d, pane.window, 0, 0, 0, 0, 0)
+        return
+    }
+    let r = pane.device(card)
+    let turn = pane.px(radius)
+    let rects: Vec<ShortRect> = []
+    for i in 0..turn {
+        let cut = turn - chord(turn, turn - i)
+        for y in [r.y + i, r.bottom() - 1 - i] {
+            rects.push(ShortRect { x: (r.x + cut).to_i16(), y: y.to_i16(), w: (r.w - cut * 2).to_u16(), h: 1 })
+        }
+    }
+    rects.push(ShortRect { x: r.x.to_i16(), y: (r.y + turn).to_i16(), w: r.w.to_u16(), h: (r.h - turn * 2).to_u16() })
+    X.shape(desk.d, pane.window, 0, 0, 0, rects, rects.len().to_i32(), 0, 0)
+}
+
+/// Half the width of a circle, `up` rows from its middle.
+priv fn chord(radius: i32, up: i32) -> i32 {
+    let row = up.to_f64() - 0.5
+    ((radius * radius).to_f64() - row * row).sqrt().round().to_i32()
+}
+
+/// Maps the window with its picture, on top and with the focus. `at` is in device pixels. Without it the window
+/// manager chooses.
+pub fn Pane.show(mut pane: Pane, desk: Desk, at: Option<(i32, i32)>) needs { Screen } {
+    let a = desk.atoms
+    let w = pane.window
+    let across = pane.px(pane.w).to_u32()
+    let down = pane.px(pane.h).to_u32()
+    X.set_background(desk.d, w, pane.pixmap)
+    if at is .Some(to) { X.move_resize(desk.d, w, to.0, to.1, across, down) } else { X.resize(desk.d, w, across, down) }
+    if pane.role.floats() {
+        X.map_raised(desk.d, w)
+        pane.shown = true
+        return
+    }
+    if !pane.shown {
+        pane.hint_size(desk, at)
+        if pane.role is .Popup {
+            // Window managers drop the state of a withdrawn window.
+            desk.set(w, a.net_state, A_ATOM, [a.net_above, a.net_skip_taskbar, a.net_skip_pager])
+        }
+        desk.set(w, a.net_user_time, A_CARDINAL, [desk.time])
+    }
+    pane.resized = false
+    pane.renewed = false
+    X.map_raised(desk.d, w)
+    let event = Event.empty()
+    event.set_int(0, CLIENT_MESSAGE)
+    event.words[4] = w
+    event.words[5] = a.net_active
+    event.set_int(48, 32)
+    event.words[7] = 1
+    event.words[8] = desk.time
+    X.send(desk.d, desk.root, 0, 0x18_0000, mut event)
+    pane.shown = true
+}
+
+priv fn Pane.hint_size(pane: Pane, desk: Desk, at: Option<(i32, i32)>) needs { Screen } {
+    let w = pane.px(pane.w).to_u64()
+    let h = pane.px(pane.h).to_u64()
+    let (x, y) = at ?? (0, 0)
+    let (narrow, low) = if pane.role is .Dialog { (pane.px(pane.least.0).to_u64(), pane.px(pane.least.1).to_u64()) } else { (w, h) }
+    let most = if pane.role is .Dialog { 32767u64 } else { w }
+    let given: u64 = if at is .Some(_) { 0x231 } else { 0x230 }
+    desk.set(pane.window, A_WM_NORMAL_HINTS, A_WM_SIZE_HINTS, [
+        given | 2, x.to_u32().to_u64(), y.to_u32().to_u64(), w, h, narrow, low, most, 32767, 0, 0, 0, 0, 0, 0, 0, 0, 10,
+    ])
+}
+
+/// Takes the window off the screen. Its picture stays and can go on changing.
+pub fn Pane.hide(mut pane: Pane, desk: Desk) needs { Screen } {
+    if !pane.shown { return }
+    pane.shown = false
+    pane.focused = false
+    if pane.role.floats() { X.unmap(desk.d, pane.window) } else { X.withdraw(desk.d, pane.window, desk.screen) }
+}
+
+pub const ARROW: u32 = 68
+pub const HAND: u32 = 60
+pub const BEAM: u32 = 152
+
+pub fn Pane.point(mut pane: Pane, desk: Desk, cursor: u32) needs { Screen } {
+    if pane.cursor == cursor { return }
+    pane.cursor = cursor
+    X.define_cursor(desk.d, pane.window, X.font_cursor(desk.d, cursor))
+}

@@ -1,0 +1,89 @@
+namespace core
+
+/// System calls on raw descriptors, for the socket, the lock, the worker's pipes and exec.
+extern service Posix {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket";
+    fn setsockopt(fd: i32, level: i32, name: i32, value: Timeout, size: u32) -> i32 = "setsockopt";
+    fn connect(fd: i32, address: Address, size: u32) -> i32 = "connect";
+    fn bind(fd: i32, address: Address, size: u32) -> i32 = "bind";
+    fn listen(fd: i32, backlog: i32) -> i32 = "listen";
+    fn accept(fd: i32, address: u64, size: u64, flags: i32) -> i32 = "accept4";
+    fn open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 = "open";
+    fn read(fd: i32, mut into: [u8]) -> i64 = "read";
+    fn write(fd: i32, bytes: [u8]) -> i64 = "write";
+    fn truncate(fd: i32, size: i64) -> i32 = "ftruncate";
+    fn close(fd: i32) -> i32 = "close";
+    fn fstat(fd: i32, mut into: Stat) -> i32 = "fstat";
+    fn stat(path: std.ffi.CStr, mut into: Stat) -> i32 = "stat";
+    fn lstat(path: std.ffi.CStr, mut into: Stat) -> i32 = "lstat";
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod";
+    fn umask(mode: u32) -> u32 = "umask";
+    fn unlink(path: std.ffi.CStr) -> i32 = "unlink";
+    fn mkdir(path: std.ffi.CStr, mode: u32) -> i32 = "mkdir";
+    fn flock(fd: i32, how: i32) -> i32 = "flock";
+    fn sleep(micros: u32) -> i32 = "usleep";
+    fn epoll(flags: i32) -> i32 = "epoll_create1";
+    fn control(epoll: i32, op: i32, fd: i32, event: Ready) -> i32 = "epoll_ctl";
+    fn wait(epoll: i32, mut into: Ready, max: i32, timeout: i32) -> i32 = "epoll_wait";
+    fn pair(domain: i32, kind: i32, protocol: i32, @ptr mut into: [i32]) -> i32 = "socketpair";
+    fn send(fd: i32, bytes: [u8], flags: i32) -> i64 = "send";
+    fn receive(fd: i32, mut into: [u8], flags: i32) -> i64 = "recv";
+    fn timer(clock: i32, flags: i32) -> i32 = "timerfd_create";
+    fn after(timer: i32, flags: i32, value: Span, old: u64) -> i32 = "timerfd_settime";
+    fn actions(@ptr mut into: [u8]) -> i32 = "posix_spawn_file_actions_init";
+    fn onto(@ptr mut actions: [u8], from: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2";
+    fn forget(@ptr mut actions: [u8]) -> i32 = "posix_spawn_file_actions_destroy";
+    fn spawn(@ptr mut pid: [i32], path: std.ffi.CStr, @ptr actions: [u8], attributes: u64, @ptr argv: [u64], envp: u64) -> i32 = "posix_spawn";
+    fn waitpid(pid: i32, status: u64, flags: i32) -> i32 = "waitpid";
+    fn kill(pid: i32, signal: i32) -> i32 = "kill";
+    fn symbol(library: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    fn getuid() -> u32 = "getuid";
+    fn getpid() -> i32 = "getpid";
+    fn getpwuid(uid: u32) -> u64 = "getpwuid";
+    fn copy(@ptr mut into: [u8], from: u64, bytes: std.ffi.CSize) -> u64 = "memcpy";
+    fn text(address: u64) -> Option<std.ffi.CStr> = "strdup";
+    fn getenv(name: std.ffi.CStr) -> Option<std.ffi.CStr> = "getenv";
+    fn readlink(path: std.ffi.CStr, mut into: [u8]) -> i64 = "readlink";
+    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 = "execv";
+}
+
+@repr(C) @derive(Copy)
+struct Timeout { seconds: i64, micros: i64 }
+
+@repr(C)
+struct Address { family: u16, path: [u8; 108] }
+
+/// `struct stat` on x86-64: the device, the inode, the link count, then mode and owner in one word.
+@repr(C)
+struct Stat { words: [i64; 18] }
+
+/// `struct itimerspec`.
+@repr(C) @derive(Copy)
+struct Span { every: i64, every_nanos: i64, seconds: i64, nanos: i64 }
+
+/// `struct epoll_event`, which is packed. `data` holds the descriptor.
+@repr(C) @derive(Copy)
+struct Ready { events: u32, data: u32, more: u32 }
+
+const O_RDWR: i32 = 2
+const O_CREAT: i32 = 0o100
+const O_CLOEXEC: i32 = 0o2000000
+const SOCK_STREAM: i32 = 1
+const SOCK_NONBLOCK: i32 = 0o4000
+const SOCK_CLOEXEC: i32 = 0o2000000
+const EPOLL_CLOEXEC: i32 = 0o2000000
+const SOL_SOCKET: i32 = 1
+const SO_SNDTIMEO: i32 = 21
+const ADDRESS_SIZE: u32 = 110
+const LOCK_EX: i32 = 2
+const LOCK_NB: i32 = 4
+const READABLE: u32 = 1
+const WRITABLE: u32 = 4
+const HANGUP: u32 = 0x18
+const MSG_DONTWAIT: i32 = 0x40
+const MSG_NOSIGNAL: i32 = 0x4000
+const SIGKILL: i32 = 9
+
+fn watch(epoll: i32, fd: i32, events: u32) needs { Posix } {
+    let _ = Posix.control(epoll, 1, fd, Ready { events, data: fd.to_u32(), more: 0 })
+}

@@ -1,0 +1,96 @@
+namespace ui
+
+/// What Notion said last, kept for as long as the process lives and never written down. It lets the inbox open
+/// complete and refresh behind what is on screen.
+pub struct Cache {
+    /// Both views. The first page of a view comes before what was loaded after it.
+    pub entries: Vec<core.Entry> = []
+    pub open: Page = Page {}
+    pub done: Page = Page {}
+    /// The database has a Done checkbox.
+    pub has_done: bool = true
+}
+
+/// How much of a view is loaded.
+pub struct Page {
+    pub known: bool = false
+    /// Where the next page starts. Empty at the end.
+    pub cursor: str = ""
+    /// Entries in the first page.
+    pub first: u64 = 0
+}
+
+pub fn Cache.page(cache: Cache, done: bool) -> view Page { if done { cache.done } else { cache.open } }
+
+/// Takes in a page. A first page replaces the view, except for older pages that still follow on from it.
+pub fn Cache.receive(mut cache: Cache, done: bool, append: bool, move entries: Vec<core.Entry>, move cursor: str) {
+    let old: Vec<core.Entry> = []
+    let kept: Vec<core.Entry> = []
+    let all = std.mem.take(mut cache.entries)
+    for e in move all { if e.done == done { old.push(move e) } else { kept.push(move e) } }
+    let ids: Set<str> = Set.new()
+    for e in entries { ids.insert(e.id.clone()) }
+    let first = entries.len()
+    let next = move cursor
+    if append {
+        for e in move old { if !ids.contains(e.id) { kept.push(move e) } }
+        for e in move entries { kept.push(move e) }
+        first = cache.page(done).first
+    } else {
+        let page = cache.page(done)
+        let joined = old.len() > page.first && old.any { e => ids.contains(e.id) }
+        let oldest = if entries.is_empty() { std.i64.MAX } else { entries[entries.len() - 1].captured }
+        let more = page.cursor.clone()
+        for e in move entries { kept.push(move e) }
+        if joined && !next.is_empty() {
+            next = move more
+            for e in move old { if !ids.contains(e.id) && e.captured < oldest { kept.push(move e) } }
+        }
+    }
+    cache.entries = move kept
+    let page = Page { known: true, cursor: move next, first }
+    if done { cache.done = move page } else { cache.open = move page }
+}
+
+/// Moves an entry to the other view after a tick here. The queued tick shows on top of it until Notion has it too.
+pub fn Cache.move_entry(mut cache: Cache, entry: core.Entry, done: bool) {
+    let at = cache.entries.len()
+    for i in 0..cache.entries.len() { if cache.entries[i].id == entry.id { at = i } }
+    if at == cache.entries.len() { return }
+    let ordinal: u64 = 0
+    for i in 0..at { if cache.entries[i].done == cache.entries[at].done { ordinal += 1 } }
+    let moved = cache.entries.remove(at) ?? entry.clone()
+    if moved.done && ordinal < cache.done.first { cache.done.first -= 1 }
+    if !moved.done && ordinal < cache.open.first { cache.open.first -= 1 }
+    moved.done = done
+    let entries: Vec<core.Entry> = [move moved]
+    entries.append_move(std.mem.take(mut cache.entries))
+    cache.entries = move entries
+    if done { cache.done.first += 1 } else { cache.open.first += 1 }
+}
+
+/// Lets go of everything past the first pages, for when the inbox closes.
+pub fn Cache.trim(mut cache: Cache) {
+    let open: u64 = 0
+    let done: u64 = 0
+    let kept: Vec<core.Entry> = []
+    let all = std.mem.take(mut cache.entries)
+    for e in move all {
+        if e.done { done += 1 } else { open += 1 }
+        if (if e.done { done <= cache.done.first } else { open <= cache.open.first }) { kept.push(move e) }
+    }
+    cache.entries = move kept
+    // The cursor belongs to the last page. Opening the inbox reads the first one again, which brings its own.
+    if open > cache.open.first { cache.open.cursor = "" }
+    if done > cache.done.first { cache.done.cursor = "" }
+}
+
+/// Forgets which older pages follow on, so that the next page replaces the whole view.
+pub fn Cache.page_drop(mut cache: Cache, done: bool) {
+    let page = Page { known: true, ..Page {} }
+    if done { cache.done = move page } else { cache.open = move page }
+    cache.entries.retain { e => e.done != done }
+}
+
+/// For when the connection or the inbox behind it changes.
+pub fn Cache.forget(mut cache: Cache) { cache = Cache {} }

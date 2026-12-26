@@ -1,0 +1,339 @@
+namespace ui
+
+/// The X server, through Xlib. Windows, pixmaps, atoms, cursors and the display itself are plain ids here.
+pub extern service X {
+    fn open(name: Option<std.ffi.CStr>) -> u64 = "XOpenDisplay";
+    fn close(d: u64) = "XCloseDisplay";
+    fn fd(d: u64) -> i32 = "XConnectionNumber";
+    fn root(d: u64) -> u64 = "XDefaultRootWindow";
+    fn screen(d: u64) -> i32 = "XDefaultScreen";
+    fn width(d: u64, screen: i32) -> i32 = "XDisplayWidth";
+    fn height(d: u64, screen: i32) -> i32 = "XDisplayHeight";
+    fn default_visual(d: u64, screen: i32) -> u64 = "XDefaultVisual";
+    fn default_depth(d: u64, screen: i32) -> i32 = "XDefaultDepth";
+    fn flush(d: u64) = "XFlush";
+    fn sync(d: u64, discard: i32) = "XSync";
+    fn pending(d: u64) -> i32 = "XPending";
+    fn queued(d: u64, mode: i32) -> i32 = "XEventsQueued";
+    fn next(d: u64, mut event: Event) = "XNextEvent";
+    fn peek(d: u64, mut event: Event) = "XPeekEvent";
+    fn take_type(d: u64, window: u64, kind: i32, mut event: Event) -> i32 = "XCheckTypedWindowEvent";
+    fn extension(d: u64, name: std.ffi.CStr, mut number: Int, mut event: Int, mut error: Int) -> i32 = "XQueryExtension";
+    fn event_data(d: u64, mut event: Event) -> i32 = "XGetEventData";
+    fn free_event_data(d: u64, mut event: Event) = "XFreeEventData";
+    fn free(memory: u64) = "XFree";
+    fn on_error(handler: std.ffi.CFn<fn(u64, u64) -> i32>) -> u64 = "XSetErrorHandler";
+    @c_symbol("quickjot_x_error") fn ignore_errors() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+
+    fn match_visual(d: u64, screen: i32, depth: i32, class: i32, mut into: VisualInfo) -> i32 = "XMatchVisualInfo";
+    fn create_colormap(d: u64, window: u64, visual: u64, alloc: i32) -> u64 = "XCreateColormap";
+    fn create_window(
+        d: u64, parent: u64, x: i32, y: i32, w: u32, h: u32, border: u32, depth: i32, class: u32, visual: u64,
+        mask: u64, attributes: WindowAttributes,
+    ) -> u64 = "XCreateWindow";
+    fn change_window(d: u64, window: u64, mask: u64, attributes: WindowAttributes) = "XChangeWindowAttributes";
+    fn select(d: u64, window: u64, mask: i64) = "XSelectInput";
+    fn map(d: u64, window: u64) = "XMapWindow";
+    fn map_raised(d: u64, window: u64) = "XMapRaised";
+    fn unmap(d: u64, window: u64) = "XUnmapWindow";
+    fn withdraw(d: u64, window: u64, screen: i32) = "XWithdrawWindow";
+    fn raise(d: u64, window: u64) = "XRaiseWindow";
+    fn move_resize(d: u64, window: u64, x: i32, y: i32, w: u32, h: u32) = "XMoveResizeWindow";
+    fn resize(d: u64, window: u64, w: u32, h: u32) = "XResizeWindow";
+    fn focus(d: u64, window: u64, revert: i32, time: u64) = "XSetInputFocus";
+    fn set_background(d: u64, window: u64, pixmap: u64) = "XSetWindowBackgroundPixmap";
+    fn clear(d: u64, window: u64, x: i32, y: i32, w: u32, h: u32, exposures: i32) = "XClearArea";
+    fn define_cursor(d: u64, window: u64, cursor: u64) = "XDefineCursor";
+    fn font_cursor(d: u64, shape: u32) -> u64 = "XCreateFontCursor";
+    fn send(d: u64, window: u64, propagate: i32, mask: i64, mut event: Event) = "XSendEvent";
+    fn pointer(
+        d: u64, window: u64, mut root: Word, mut child: Word, mut root_x: Int, mut root_y: Int, mut x: Int, mut y: Int,
+        mut mask: Int,
+    ) -> i32 = "XQueryPointer";
+    fn grab_pointer(
+        d: u64, window: u64, to_owner: i32, mask: u32, pointer_mode: i32, keyboard_mode: i32, within: u64, cursor: u64,
+        time: u64,
+    ) -> i32 = "XGrabPointer";
+    fn ungrab_pointer(d: u64, time: u64) = "XUngrabPointer";
+    fn translate(d: u64, from: u64, to: u64, x: i32, y: i32, mut to_x: Int, mut to_y: Int, mut child: Word) -> i32
+        = "XTranslateCoordinates";
+
+    fn create_pixmap(d: u64, window: u64, w: u32, h: u32, depth: u32) -> u64 = "XCreatePixmap";
+    fn free_pixmap(d: u64, pixmap: u64) = "XFreePixmap";
+    fn create_gc(d: u64, drawable: u64, mask: u64, values: u64) -> u64 = "XCreateGC";
+    fn report_exposures(d: u64, gc: u64, on: i32) = "XSetGraphicsExposures";
+    fn copy_area(d: u64, from: u64, to: u64, gc: u64, x: i32, y: i32, w: u32, h: u32, to_x: i32, to_y: i32) = "XCopyArea";
+    fn create_image(d: u64, visual: u64, depth: u32, format: i32, offset: i32, data: u64, w: u32, h: u32, pad: i32,
+        stride: i32) -> u64 = "XCreateImage";
+    fn put_image(d: u64, to: u64, gc: u64, image: u64, x: i32, y: i32, to_x: i32, to_y: i32, w: u32, h: u32) = "XPutImage";
+    fn shape(d: u64, window: u64, kind: i32, x: i32, y: i32, @ptr rects: [ShortRect], count: i32, op: i32, order: i32)
+        = "XShapeCombineRectangles";
+    fn unshape(d: u64, window: u64, kind: i32, x: i32, y: i32, mask: u64, op: i32) = "XShapeCombineMask";
+
+    fn intern_all(d: u64, @ptr names: [u64], count: i32, existing: i32, @ptr mut atoms: [u64]) = "XInternAtoms";
+    fn atom_name(d: u64, atom: u64) -> u64 = "XGetAtomName";
+    fn set_words(d: u64, window: u64, name: u64, kind: u64, format: i32, mode: i32, @ptr data: [u64], count: i32) = "XChangeProperty";
+    fn set_bytes(d: u64, window: u64, name: u64, kind: u64, format: i32, mode: i32, @ptr data: [u8], count: i32) = "XChangeProperty";
+    fn property(
+        d: u64, window: u64, name: u64, offset: i64, length: i64, delete: i32, want: u64, mut kind: Word,
+        mut format: Int, mut items: Word, mut left: Word, mut data: Word,
+    ) -> i32 = "XGetWindowProperty";
+    fn delete_property(d: u64, window: u64, name: u64) = "XDeleteProperty";
+    fn owner(d: u64, selection: u64) -> u64 = "XGetSelectionOwner";
+    fn own(d: u64, selection: u64, window: u64, time: u64) = "XSetSelectionOwner";
+    fn convert(d: u64, selection: u64, target: u64, property: u64, window: u64, time: u64) -> i32 = "XConvertSelection";
+    fn watch_owner(d: u64, window: u64, selection: u64, mask: u64) = "XFixesSelectSelectionInput";
+    fn has_fixes(d: u64, mut event_base: Int, mut error_base: Int) -> i32 = "XFixesQueryExtension";
+    fn has_randr(d: u64, mut event_base: Int, mut error_base: Int) -> i32 = "XRRQueryExtension";
+    fn watch_screens(d: u64, window: u64, mask: i32) = "XRRSelectInput";
+    fn monitors(d: u64, window: u64, active: i32, mut count: Int) -> u64 = "XRRGetMonitors";
+    fn free_monitors(monitors: u64) = "XRRFreeMonitors";
+    fn update_screens(mut event: Event) = "XRRUpdateConfiguration";
+
+    fn keysym(d: u64, code: u32, group: i32, level: i32) -> u64 = "XkbKeycodeToKeysym";
+    fn detectable_repeat(d: u64, on: i32, mut supported: Int) = "XkbSetDetectableAutoRepeat";
+    fn remap(mut event: Event) = "XRefreshKeyboardMapping";
+    fn lookup(mut event: Event, @ptr mut into: [u8], size: i32, mut keysym: Word, state: u64) -> i32 = "XLookupString";
+
+    fn open_im(d: u64, db: u64, name: u64, class: u64) -> u64 = "XOpenIM";
+    fn close_im(im: u64) = "XCloseIM";
+    fn im_modifiers(modifiers: std.ffi.CStr) -> u64 = "XSetLocaleModifiers";
+    fn im_styles(im: u64, name: std.ffi.CStr, mut styles: Word, end: u64) -> u64 = "XGetIMValues";
+    fn im_lost(im: u64, name: std.ffi.CStr, callback: ImCallback, end: u64) -> u64 = "XSetIMValues";
+    fn create_ic(
+        im: u64, style_name: std.ffi.CStr, style: u64, client_name: std.ffi.CStr, client: u64,
+        focus_name: std.ffi.CStr, focus: u64, attributes_name: Option<std.ffi.CStr>, attributes: u64, end: u64,
+    ) -> u64 = "XCreateIC";
+    fn destroy_ic(ic: u64) = "XDestroyIC";
+    fn focus_ic(ic: u64) = "XSetICFocus";
+    fn unfocus_ic(ic: u64) = "XUnsetICFocus";
+    fn reset_ic(ic: u64) -> u64 = "Xutf8ResetIC";
+    fn set_ic(ic: u64, name: std.ffi.CStr, value: u64, end: u64) -> u64 = "XSetICValues";
+    fn ic_events(ic: u64, name: std.ffi.CStr, mut mask: Word, end: u64) -> u64 = "XGetICValues";
+    fn spot_list(zero: i32, name: std.ffi.CStr, spot: Spot, end: u64) -> u64 = "XVaCreateNestedList";
+    fn preedit_list(
+        zero: i32, spot_name: std.ffi.CStr, spot: Spot, start_name: std.ffi.CStr, start: ImCallback,
+        done_name: std.ffi.CStr, done: ImCallback, draw_name: std.ffi.CStr, draw: ImCallback,
+        caret_name: std.ffi.CStr, caret: ImCallback, end: u64,
+    ) -> u64 = "XVaCreateNestedList";
+    fn lookup_text(ic: u64, mut event: Event, @ptr mut into: [u8], size: i32, mut keysym: Word, mut status: Int) -> i32
+        = "Xutf8LookupString";
+    fn filter(mut event: Event, window: u64) -> i32 = "XFilterEvent";
+
+    @c_symbol("quickjot_preedit_start") fn preedit_start() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    @c_symbol("quickjot_preedit_done") fn preedit_done() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    @c_symbol("quickjot_preedit_draw") fn preedit_draw() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    @c_symbol("quickjot_preedit_caret") fn preedit_caret() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    @c_symbol("quickjot_im_lost") fn im_is_lost() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+
+    fn has_input2(d: u64, name: std.ffi.CStr, mut opcode: Int, mut event: Int, mut error: Int) -> i32 = "XQueryExtension";
+}
+
+/// Out parameters. C writes one of these where Blood passes `mut`.
+@repr(C) @derive(Copy)
+pub struct Word { pub value: u64 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct Int { pub value: i32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct Spot { pub x: i16, pub y: i16 }
+
+@repr(C) @derive(Copy)
+pub struct ShortRect { pub x: i16, pub y: i16, pub w: u16, pub h: u16 }
+
+/// XIMCallback.
+@repr(C) @derive(Copy)
+pub struct ImCallback { pub data: u64, pub call: u64 }
+
+/// XVisualInfo.
+@repr(C) @derive(Copy)
+pub struct VisualInfo {
+    pub visual: u64 = 0
+    pub id: u64 = 0
+    pub screen: i32 = 0
+    pub depth: i32 = 0
+    pub class: i32 = 0
+    pub masks: [u64; 3] = [0, 0, 0]
+    pub entries: i32 = 0
+    pub bits: i32 = 0
+}
+
+/// XSetWindowAttributes.
+@repr(C) @derive(Copy)
+pub struct WindowAttributes {
+    pub background_pixmap: u64 = 0
+    pub background: u64 = 0
+    pub border_pixmap: u64 = 0
+    pub border: u64 = 0
+    pub bit_gravity: i32 = 0
+    pub window_gravity: i32 = 0
+    pub backing_store: i32 = 0
+    pub backing_planes: u64 = 0
+    pub backing_pixel: u64 = 0
+    pub save_under: i32 = 0
+    pub events: i64 = 0
+    pub no_propagate: i64 = 0
+    pub override_redirect: i32 = 0
+    pub colormap: u64 = 0
+    pub cursor: u64 = 0
+}
+
+/// XRRMonitorInfo.
+@repr(C) @derive(Copy)
+pub struct MonitorInfo {
+    pub name: u64 = 0
+    pub primary: i32 = 0
+    pub automatic: i32 = 0
+    pub outputs: i32 = 0
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub w: i32 = 0
+    pub h: i32 = 0
+    pub mm_w: i32 = 0
+    pub mm_h: i32 = 0
+    pub ids: u64 = 0
+}
+
+/// The XEvent union. The accessors below name the fields this client reads, by their offset on a 64-bit machine.
+@repr(C) @derive(Copy)
+pub struct Event { pub words: [u64; 24] }
+
+pub fn Event.empty() -> Event { Event { words: [0; 24] } }
+pub fn Event.word(e: Event, at: u64) -> u64 { e.words[at / 8] }
+pub fn Event.int(e: Event, at: u64) -> i32 { (e.words[at / 8] >> (at % 8 * 8)).to_i32() }
+pub fn Event.set_int(mut e: Event, at: u64, value: i32) {
+    let shift = at % 8 * 8
+    e.words[at / 8] = (e.words[at / 8] & ~(0xffff_ffffu64 << shift)) | (value.to_u32().to_u64() << shift)
+}
+pub fn Event.kind(e: Event) -> i32 { e.int(0) }
+pub fn Event.window(e: Event) -> u64 { e.words[4] }
+/// Key, button and motion events.
+pub fn Event.time(e: Event) -> u64 { e.words[7] }
+pub fn Event.x(e: Event) -> i32 { e.int(64) }
+pub fn Event.y(e: Event) -> i32 { e.int(68) }
+pub fn Event.root_x(e: Event) -> i32 { e.int(72) }
+pub fn Event.root_y(e: Event) -> i32 { e.int(76) }
+pub fn Event.state(e: Event) -> u32 { e.int(80).to_u32() }
+/// The key code or the button number.
+pub fn Event.detail(e: Event) -> u32 { e.int(84).to_u32() }
+
+pub const KEY_PRESS: i32 = 2
+pub const KEY_RELEASE: i32 = 3
+pub const BUTTON_PRESS: i32 = 4
+pub const BUTTON_RELEASE: i32 = 5
+pub const MOTION: i32 = 6
+pub const ENTER_WINDOW: i32 = 7
+pub const LEAVE_WINDOW: i32 = 8
+pub const FOCUS_IN: i32 = 9
+pub const FOCUS_OUT: i32 = 10
+pub const CONFIGURE: i32 = 22
+pub const PROPERTY: i32 = 28
+pub const SELECTION_CLEAR: i32 = 29
+pub const SELECTION_REQUEST: i32 = 30
+pub const SELECTION: i32 = 31
+pub const CLIENT_MESSAGE: i32 = 33
+pub const MAPPING: i32 = 34
+pub const GENERIC: i32 = 35
+
+pub const SHIFT: u32 = 1
+pub const CONTROL: u32 = 4
+pub const ALT: u32 = 8
+pub const SUPER: u32 = 64
+
+/// Predefined atoms.
+pub const A_PRIMARY: u64 = 1
+pub const A_ATOM: u64 = 4
+pub const A_CARDINAL: u64 = 6
+pub const A_INTEGER: u64 = 19
+pub const A_RESOURCE_MANAGER: u64 = 23
+pub const A_STRING: u64 = 31
+pub const A_WINDOW: u64 = 33
+pub const A_WM_HINTS: u64 = 35
+pub const A_WM_CLIENT_MACHINE: u64 = 36
+pub const A_WM_NAME: u64 = 39
+pub const A_WM_NORMAL_HINTS: u64 = 40
+pub const A_WM_SIZE_HINTS: u64 = 41
+pub const A_WM_CLASS: u64 = 67
+pub const A_WM_TRANSIENT_FOR: u64 = 68
+
+/// Xlib exits the process on a protocol error by default. Ours can only come from windows that vanished under us.
+@c_fn("quickjot_x_error")
+pub fn x_error(display: u64, error: u64) -> i32 { 0 }
+
+/// Every atom the client uses, interned in one round trip.
+@derive(Copy)
+pub struct Atoms {
+    pub protocols: u64
+    pub delete_window: u64
+    pub take_focus: u64
+    pub ping: u64
+    pub change_state: u64
+    pub net_name: u64
+    pub net_icon: u64
+    pub net_pid: u64
+    pub net_type: u64
+    pub net_type_utility: u64
+    pub net_type_normal: u64
+    pub net_type_tooltip: u64
+    pub net_type_menu: u64
+    pub kde_override: u64
+    pub net_state: u64
+    pub net_above: u64
+    pub net_skip_taskbar: u64
+    pub net_skip_pager: u64
+    pub net_active: u64
+    pub net_workarea: u64
+    pub net_desktop: u64
+    pub net_user_time: u64
+    pub motif_hints: u64
+    pub leader: u64
+    pub compositor: u64
+    pub utf8: u64
+    pub clipboard: u64
+    pub targets: u64
+    pub timestamp: u64
+    pub text: u64
+    pub text_plain: u64
+    pub text_utf8: u64
+    pub incr: u64
+    pub multiple: u64
+    pub png: u64
+    pub jpeg: u64
+    pub bmp: u64
+    pub tiff: u64
+    pub webp: u64
+    pub gif: u64
+    pub transfer: u64
+}
+
+pub fn Atoms.intern(d: u64, screen: i32) -> Atoms needs { X, std.mem.Arena } {
+    let compositor = std.ffi.CStr.from_str("_NET_WM_CM_S$screen") ?? c"_NET_WM_CM_S0"
+    let names = [
+        c"WM_PROTOCOLS".as_ptr(), c"WM_DELETE_WINDOW".as_ptr(), c"WM_TAKE_FOCUS".as_ptr(), c"_NET_WM_PING".as_ptr(),
+        c"WM_CHANGE_STATE".as_ptr(), c"_NET_WM_NAME".as_ptr(), c"_NET_WM_ICON".as_ptr(), c"_NET_WM_PID".as_ptr(),
+        c"_NET_WM_WINDOW_TYPE".as_ptr(), c"_NET_WM_WINDOW_TYPE_UTILITY".as_ptr(),
+        c"_NET_WM_WINDOW_TYPE_NORMAL".as_ptr(), c"_NET_WM_WINDOW_TYPE_TOOLTIP".as_ptr(),
+        c"_NET_WM_WINDOW_TYPE_POPUP_MENU".as_ptr(), c"_KDE_NET_WM_WINDOW_TYPE_OVERRIDE".as_ptr(),
+        c"_NET_WM_STATE".as_ptr(), c"_NET_WM_STATE_ABOVE".as_ptr(), c"_NET_WM_STATE_SKIP_TASKBAR".as_ptr(),
+        c"_NET_WM_STATE_SKIP_PAGER".as_ptr(), c"_NET_ACTIVE_WINDOW".as_ptr(), c"_NET_WORKAREA".as_ptr(),
+        c"_NET_CURRENT_DESKTOP".as_ptr(), c"_NET_WM_USER_TIME".as_ptr(), c"_MOTIF_WM_HINTS".as_ptr(),
+        c"WM_CLIENT_LEADER".as_ptr(), compositor.as_ptr(), c"UTF8_STRING".as_ptr(), c"CLIPBOARD".as_ptr(),
+        c"TARGETS".as_ptr(), c"TIMESTAMP".as_ptr(), c"TEXT".as_ptr(), c"text/plain".as_ptr(),
+        c"text/plain;charset=utf-8".as_ptr(), c"INCR".as_ptr(), c"MULTIPLE".as_ptr(), c"image/png".as_ptr(),
+        c"image/jpeg".as_ptr(), c"image/bmp".as_ptr(), c"image/tiff".as_ptr(), c"image/webp".as_ptr(),
+        c"image/gif".as_ptr(), c"QUICKJOT_TRANSFER".as_ptr(),
+    ]
+    let a: [u64; 41] = [0; 41]
+    X.intern_all(d, names, 41, 0, mut a)
+    Atoms {
+        protocols: a[0], delete_window: a[1], take_focus: a[2], ping: a[3], change_state: a[4], net_name: a[5],
+        net_icon: a[6], net_pid: a[7], net_type: a[8], net_type_utility: a[9], net_type_normal: a[10],
+        net_type_tooltip: a[11], net_type_menu: a[12], kde_override: a[13], net_state: a[14], net_above: a[15],
+        net_skip_taskbar: a[16], net_skip_pager: a[17], net_active: a[18], net_workarea: a[19], net_desktop: a[20],
+        net_user_time: a[21], motif_hints: a[22], leader: a[23], compositor: a[24], utf8: a[25], clipboard: a[26],
+        targets: a[27], timestamp: a[28], text: a[29], text_plain: a[30], text_utf8: a[31], incr: a[32],
+        multiple: a[33], png: a[34], jpeg: a[35], bmp: a[36], tiff: a[37],
+        webp: a[38], gif: a[39], transfer: a[40],
+    }
+}

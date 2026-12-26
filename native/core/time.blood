@@ -1,0 +1,78 @@
+namespace core
+
+extern service Locale {
+    fn set(category: i32, name: std.ffi.CStr) -> Option<std.ffi.CStr> = "setlocale";
+    fn info(item: i32) -> Option<std.ffi.CStr> = "nl_langinfo";
+}
+
+/// Takes the user's language, as Qt does. Month names and X input methods depend on it.
+pub fn use_locale() needs { Locale } { let _ = Locale.set(6, c"") }
+
+/// "Today · 14:03", "24 Dec · 09:10" or "24 Dec 2025 · 09:10" in local time, with "   ·   Pending" until
+/// Notion has it. "" for an unknown time. `now` comes from `now_ms`.
+pub fn timestamp(entry: Entry, now: i64) -> str needs { Locale, std.sys.Clock } {
+    if entry.captured == 0 { return "" }
+    let when = local(entry.captured)
+    let today = local(now)
+    let day = if std.time.days_from_civil(when.date) == std.time.days_from_civil(today.date) {
+        "Today"
+    } else {
+        day_month(when)
+    }
+    if when.date.year != today.date.year { day.push(std.time.format_civil(when, " %Y")) }
+    day.push(std.time.format_civil(when, " · %H:%M"))
+    if entry.page.is_empty() || entry.syncing { day.push("   ·   Pending") }
+    day
+}
+
+/// "24 Dec" in the user's language.
+fn day_month(when: std.time.DateTime) -> str needs { Locale } {
+    // ABMON_1 is the first of twelve in a row.
+    let name = if Locale.info(0x2000e + when.date.month.to_i32() - 1) is .Some(text) { text.to_str() ?? "" } else { "" }
+    "${std.time.format_civil(when, "%d")} $name"
+}
+
+/// Wall clock in UTC milliseconds.
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+fn local(ms: i64) -> std.time.DateTime needs { std.sys.Clock } {
+    let time = std.time.Timestamp { ns: ms * 1_000_000 }
+    std.time.at_offset(time, std.sys.Clock.zone_offset(time) ?? 0)
+}
+
+/// UTC milliseconds of an ISO 8601 time with an offset, or 0.
+pub fn instant(text: str) -> i64 {
+    let time = std.time.parse_rfc3339(text) ?? std.time.Timestamp { ns: 0 }
+    time.ns / 1_000_000
+}
+
+/// Local time as the queue stores it, "2026-12-26T01:35:02.123+00:00".
+fn local_iso(ms: i64) -> str needs { std.sys.Clock } {
+    let time = std.time.Timestamp { ns: ms * 1_000_000 }
+    let offset = std.sys.Clock.zone_offset(time) ?? 0
+    let minutes = offset.abs() / 60
+    let sign = if offset < 0 { "-" } else { "+" }
+    "${std.time.format_civil(std.time.at_offset(time, offset), "%FT%T")}.${padded(ms % 1000, 3)}$sign${padded(minutes / 60, 2)}:${padded(minutes % 60, 2)}"
+}
+
+fn utc_iso(ms: i64) -> str {
+    let time = std.time.utc(std.time.Timestamp { ns: ms * 1_000_000 })
+    "${std.time.format_civil(time, "%FT%T")}.${padded(ms % 1000, 3)}+00:00"
+}
+
+/// "24 Dec · 09:10" from a stored time, on the clock where it was captured.
+fn clock_label(captured: str) -> str needs { Locale } {
+    // Dropping the offset leaves the wall clock, which parses as UTC.
+    if captured.len() < 19 { return "" }
+    let time = std.time.parse_rfc3339("${captured[..19].clone()}Z") catch { std.Malformed { .. } => return "" }
+    let when = std.time.utc(time)
+    "${day_month(when)}${std.time.format_civil(when, " · %H:%M")}"
+}
+
+fn padded(value: i64, width: u64) -> str {
+    let digits = "$value"
+    let out = ""
+    for _ in digits.len()..width { out.push("0") }
+    out.push(digits)
+    out
+}

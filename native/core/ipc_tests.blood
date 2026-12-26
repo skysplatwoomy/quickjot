@@ -1,0 +1,76 @@
+namespace core
+
+fn runs(code: str, dir: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("/usr/bin/python3")
+    std.sys.arg(mut command, "-c")
+    std.sys.arg(mut command, "import os, signal, socket, subprocess, sys, time\nfrom PyQt5.QtCore import QLockFile\nd = sys.argv[1]\nlock = QLockFile(d + '/Quickjot-%d.lock' % os.getuid())\n$code")
+    std.sys.arg(mut command, dir)
+    std.sys.Process.run(command)?.stdout.trim()
+}
+
+fn become(dir: str) -> Listener needs { Posix } fails { NotFound } {
+    match move claim_in(dir, .Show) {
+        .Resident(listener) => listener
+        _ => fail NotFound {}
+    }
+}
+
+test "the second launch hands its command to the first" {
+    provide { Posix, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("qj")?
+        defer temp.close() ?? {}
+        let listener = become(temp.path())?
+        assert listener.accept().is_empty()
+        for action in [Action.Show, .Settings, .Quit, .Reload] { assert claim_in(temp.path(), action) is .Handed }
+        assert hand(temp.path(), "nonsense", 100_000) && hand(temp.path(), "background", 100_000)
+        assert listener.accept() == [Action.Show, .Settings, .Quit, .Reload, .Background]
+        listener.close()
+        assert std.sys.Fs.list(temp.path())?.is_empty()
+        // Nothing is left to quit, and asking must not start one.
+        assert claim_in(temp.path(), .Quit) is .Handed && std.sys.Fs.list(temp.path())?.is_empty()
+    }
+}
+
+test "a killed resident leaves nothing in the way" {
+    provide { Posix, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("qj")?
+        defer temp.close() ?? {}
+        let left = runs("if os.fork() == 0:\n    lock.tryLock(0)\n    s = socket.socket(socket.AF_UNIX); s.bind(d + '/quickjot.sock'); s.listen()\n    os.kill(os.getpid(), signal.SIGKILL)\nos.wait(); print(len(os.listdir(d)))", temp.path())?
+        assert left == "2" && !hand(temp.path(), "show", 100_000)
+        let listener = become(temp.path())?
+        assert hand(temp.path(), "show", 100_000) && listener.accept() == [Action.Show]
+        listener.close()
+    }
+}
+
+test "the lock excludes Qt's in both directions" {
+    provide { Posix, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("qj")?
+        defer temp.close() ?? {}
+        let listener = become(temp.path())?
+        assert runs("print(lock.tryLock(0), lock.getLockInfo()[1:3])", temp.path())?.starts_with("False (${Posix.getpid()}, ")
+        // Qt calls a lock stale after 30 seconds. It must still not take this one.
+        assert runs("os.utime(d + '/Quickjot-%d.lock' % os.getuid(), (1, 1)); print(lock.tryLock(0))", temp.path())? == "False"
+        listener.close()
+        assert runs("print(lock.tryLock(0))", temp.path())? == "True"
+        let held = "assert lock.tryLock(0)\nchild = os.fork()\nif child == 0:\n    os.setsid(); os.close(1); os.close(2); time.sleep(0.3); os._exit(0)\nprint('held'); sys.stdout.flush(); os._exit(0)"
+        assert runs(held, temp.path())? == "held"
+        // Not listening yet: the launch keeps trying until the holder has gone.
+        assert claim_in(temp.path(), .Settings) is .Resident(_)
+    }
+}
+
+test "a holder that never answers does not start a second resident" {
+    provide { Posix, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("qj")?
+        defer temp.close() ?? {}
+        let lock = take_lock("${temp.path()}/Quickjot-${Posix.getuid()}.lock")
+        assert lock >= 0 && claim_in(temp.path(), .Show) is .Busy
+        drop_lock("${temp.path()}/Quickjot-${Posix.getuid()}.lock", lock)
+    }
+}
+
+test "commands parse" {
+    assert Action.parse("show\n") is .Some(.Show) && Action.parse("reload\r\n") is .Some(.Reload)
+    assert Action.parse("") is .None && Action.parse("showing") is .None
+}

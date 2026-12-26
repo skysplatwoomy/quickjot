@@ -1,0 +1,88 @@
+namespace ui
+
+/// The soft shadow around the card. One blurred corner is worked out once and mirrored to the other three.
+pub struct Shadow {
+    /// Finished pixels, `side` on each side. The last row and column also serve everything between the corners.
+    priv tile: Vec<u32>
+    priv side: u64
+    priv scale: f64
+}
+
+/// The card's place in the window. The shadow falls 8 lower, which leaves the same margin on every side.
+pub const MARGIN: i32 = 24
+pub const ABOVE: i32 = 16
+pub const RADIUS: i32 = 19
+const DARK: f64 = 100.0
+/// How much of the blur is left one design pixel further out, measured from Qt's drop shadow.
+const DECAY: f64 = 0.2046
+
+pub fn Shadow.new(scale: f64) -> Shadow {
+    let side = ((MARGIN + RADIUS + 27).to_f64() * scale).ceil().to_u64()
+    let across = side * 2
+    let edge = MARGIN.to_f64() * scale
+    let radius = RADIUS.to_f64() * scale
+    let field: Vec<f64> = Vec.filled(across * across, 0.0)
+    for y in 0..across {
+        for x in 0..across {
+            field[y * across + x] = cover(folded(x, across), folded(y, across), edge, radius)
+        }
+    }
+    let keep = std.f64.exp(- DECAY / scale)
+    for i in 0..across {
+        smooth(mut field, i * across, 1, across, keep)
+    }
+    for i in 0..across {
+        smooth(mut field, i, across, across, keep)
+    }
+    let tile: Vec<u32> = []
+    for y in 0..side { for x in 0..side { tile.push((field[y * across + x] * DARK + 0.5).to_u32() << 24) } }
+    Shadow { tile, side, scale }
+}
+
+/// The distance of a pixel's middle from the nearer edge.
+priv fn folded(at: u64, across: u64) -> f64 { std.num.min(at, across - 1 - at).to_f64() + 0.5 }
+
+/// How much of a pixel the rounded box covers.
+priv fn cover(x: f64, y: f64, edge: f64, radius: f64) -> f64 {
+    let dx = edge + radius - x
+    let dy = edge + radius - y
+    let inside = if dx > 0.0 && dy > 0.0 { radius - (dx * dx + dy * dy).sqrt() } else { std.num.min(x, y) - edge }
+    std.num.clamp(inside + 0.5, 0.0, 1.0)
+}
+
+/// Runs an exponential blur along a line, there and back.
+priv fn smooth(mut field: [f64], from: u64, step: u64, count: u64, keep: f64) {
+    let last = 0.0
+    for i in 0..count {
+        last = field[from + i * step] * (1.0 - keep) + last * keep
+        field[from + i * step] = last
+    }
+    last = 0.0
+    for i in 0..count {
+        let at = from + (count - 1 - i) * step
+        last = field[at] * (1.0 - keep) + last * keep
+        field[at] = last
+    }
+}
+
+/// Lays the shadow over a part of the canvas, replacing what was there.
+pub fn Shadow.paint(shadow: Shadow, pane: Pane, part: Rect) needs { Screen } {
+    let r = pane.device(part)
+    let w = pane.px(pane.w).to_u64()
+    let h = pane.px(pane.h).to_u64()
+    let (data, stride) = pane.canvas()
+    let row: Vec<u32> = []
+    let made = shadow.side
+    for y in r.y.to_u64()..r.bottom().to_u64() {
+        let from = std.num.min(std.num.min(y, h - 1 - y), shadow.side - 1)
+        if from != made {
+            made = from
+            row.clear()
+            for x in r.x.to_u64()..r.right().to_u64() {
+                row.push(shadow.tile[from * shadow.side + std.num.min(std.num.min(x, w - 1 - x), shadow.side - 1)])
+            }
+        }
+        C.copy_pixels(data + y * stride + r.x.to_u64() * 4, row, std.ffi.CSize.from_u64(row.len() * 4))
+    }
+    pane.canvas_written()
+}

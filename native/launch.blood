@@ -1,0 +1,35 @@
+/// What the shortcut runs. It hands the command to the resident and exits. A program of its own, linked
+/// statically, because loading libc and the drawing libraries would take longer than all it does.
+namespace launch
+
+pub fn main() -> u8 needs { core.Posix, std.os.Argv } {
+    let args: Vec<str> = []
+    while std.os.Argv.get(args.len()) is .Some(arg) { args.push(arg) }
+    let option = if args.is_empty() { "" } else { args[0].clone() }
+    let command = match option {
+        "" => "show"
+        "--settings" => "settings"
+        "--background" => "background"
+        "--quit" => "quit"
+        // --status, --connect and --help belong to the Python client.
+        _ => ""
+    }
+    let runtime = core.env(c"XDG_RUNTIME_DIR")
+    if !command.is_empty() && !runtime.is_empty() {
+        if command == "show" { mark(runtime) }
+        if core.hand(runtime, command, 200_000) { return 0 }
+    }
+    if !command.is_empty() { core.exec("quickjot-resident", args) }
+    core.exec("launch", args)
+    127
+}
+
+/// XFCE runs `menu-tap` on the same Super press, which leaves the menu closed when this file is fresh.
+fn mark(runtime: str) needs { core.Posix } {
+    if !std.text.ascii_lower_str(core.env(c"XDG_CURRENT_DESKTOP")).contains("xfce") { return }
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str("$runtime/quickjot.trigger") ?? c""
+        let fd = core.Posix.open(path, 0o1101, 0o666)
+        if fd >= 0 { let _ = core.Posix.close(fd) }
+    }
+}

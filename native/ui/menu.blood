@@ -1,0 +1,209 @@
+namespace ui
+
+/// The menu that the right mouse button opens on a text. Each entry stands for a key, and choosing it presses that key.
+pub struct Menu {
+    priv pane: Pane
+    priv items: Vec<Item>
+    priv over: Option<u64>
+    /// Letting go of the button chooses. Not so for the press that opened the menu, unless the pointer moved.
+    priv ready: bool
+    priv start: (i32, i32)
+    pub open: bool
+}
+
+/// What can be done with a text when its menu opens.
+@derive(Copy)
+pub struct Offers {
+    pub undo: bool = false
+    pub redo: bool = false
+    /// Something is selected.
+    pub selected: bool = false
+    /// Something is not selected.
+    pub rest: bool = false
+    /// The clipboard holds something.
+    pub paste: bool = false
+    /// The text may go to the clipboard.
+    pub plain: bool = true
+}
+
+@derive(Copy)
+struct Item { act: Act, enabled: bool, y: i32 }
+
+@derive(Copy, Eq)
+enum Act { Undo, Redo, Cut, Copy, Paste, Delete, All }
+
+const ENTRY: i32 = 30
+const BORDER_ROOM: i32 = 6
+const RULE_ROOM: i32 = 9
+const ENTRY_SIDE: i32 = 12
+const MENU_RADIUS: i32 = 10
+
+pub fn Menu.new() -> Menu {
+    Menu { pane: Pane.new(.Menu, c"Quickjot"), items: [], over: .None, ready: false, start: (0, 0), open: false }
+}
+
+fn Act.name(act: Act) -> str {
+    match act {
+        .Undo => "Undo", .Redo => "Redo", .Cut => "Cut", .Copy => "Copy", .Paste => "Paste", .Delete => "Delete"
+        .All => "Select All"
+    }
+}
+
+priv fn Act.hint(act: Act) -> str {
+    match act {
+        .Undo => "Ctrl+Z", .Redo => "Ctrl+Shift+Z", .Cut => "Ctrl+X", .Copy => "Ctrl+C", .Paste => "Ctrl+V"
+        .Delete => "", .All => "Ctrl+A"
+    }
+}
+
+/// The letter that chooses it, as in Qt's menu.
+priv fn Act.letter(act: Act) -> u8 {
+    match act { .Undo => 'u', .Redo => 'r', .Cut => 't', .Copy => 'c', .Paste => 'p', .Delete | .All => 0 }
+}
+
+priv fn Act.key(act: Act) -> Key {
+    let letter: u8 = match act {
+        .Undo | .Redo => 'z', .Cut => 'x', .Copy => 'c', .Paste => 'v', .All => 'a', .Delete => 0
+    }
+    let state = if act is .Delete { 0u32 } else if act is .Redo { CONTROL | SHIFT } else { CONTROL }
+    let sym = if act is .Delete { K_DELETE } else { letter.to_u64() }
+    Key { sym, latin: sym, state, text: "", repeat: false }
+}
+
+/// The entries for a text that can be changed, or only for one that can be read.
+fn entries(o: Offers, editable: bool) -> Vec<Item> {
+    let items: Vec<Item> = []
+    let y = BORDER_ROOM
+    for act in [Act.Undo, Act.Redo, Act.Cut, Act.Copy, Act.Paste, Act.Delete, Act.All] {
+        if !editable && act != .Copy && act != .All { continue }
+        if act == .Cut || act == .All { y += RULE_ROOM }
+        let enabled = match act {
+            .Undo => o.undo, .Redo => o.redo, .Cut | .Copy => o.selected && o.plain, .Paste => o.paste
+            .Delete => o.selected, .All => o.rest
+        }
+        items.push(Item { act, enabled, y })
+        y += ENTRY
+    }
+    items
+}
+
+fn entry_at(items: [Item], y: i32) -> Option<u64> {
+    for i in 0..items.len() { if y >= items[i].y && y < items[i].y + ENTRY { return .Some(i) } }
+    .None
+}
+
+/// The next entry that can be chosen, going around at the ends.
+fn neighbour_entry(items: [Item], from: Option<u64>, back: bool) -> Option<u64> {
+    let count = items.len()
+    let at = from ?? (if back { 0 } else { count - 1 })
+    for _ in 0..count {
+        at = if back { (at + count - 1) % count } else { (at + 1) % count }
+        if items[at].enabled { return .Some(at) }
+    }
+    .None
+}
+
+/// Opens the menu with its corner at a point of the screen, or at the pointer.
+pub fn Menu.show(mut m: Menu, mut desk: Desk, mut fonts: Type, offers: Offers, editable: bool, at: Option<(i32, i32)>)
+    needs { Host } {
+    m.close(desk)
+    m.items = entries(offers, editable)
+    m.over = .None
+    m.ready = false
+    let w = 0
+    for item in m.items { w = std.num.max(w, fonts.line(.Body, item.act.name()).w + fonts.line(.Hint, item.act.hint()).w) }
+    m.pane.size(desk, w + 32 + ENTRY_SIDE * 2 + BORDER_ROOM * 2, m.items[m.items.len() - 1].y + ENTRY + BORDER_ROOM)
+    m.paint(desk, mut fonts)
+    m.pane.shape(desk, if desk.composited { .None } else { .Some(m.pane.bounds()) }, MENU_RADIUS)
+    desk.refresh()
+    if at is .Some(spot) { desk.pointer = spot }
+    let (monitor, _) = desk.place()
+    let (wide, high) = (m.pane.px(m.pane.w), m.pane.px(m.pane.h))
+    let (x, y) = desk.pointer
+    m.start = (x, y)
+    if x + wide > monitor.right() { x = std.num.max(x - wide, monitor.x) }
+    if y + high > monitor.bottom() { y = std.num.max(y - high, monitor.y) }
+    m.pane.show(desk, .Some((x, y)))
+    // Clicks anywhere come here until the menu closes: button presses, releases, moves and leaving.
+    m.open = X.grab_pointer(desk.d, m.pane.window, 0, 0x6c, 1, 1, 0, X.font_cursor(desk.d, ARROW), 0) == 0
+    if !m.open { m.pane.hide(desk) }
+}
+
+pub fn Menu.close(mut m: Menu, desk: Desk) needs { Host } {
+    if !m.open { return }
+    m.open = false
+    X.ungrab_pointer(desk.d, 0)
+    m.pane.hide(desk)
+}
+
+priv fn Menu.paint(mut m: Menu, desk: Desk, mut fonts: Type) needs { Host } {
+    m.pane.touch(m.pane.bounds())
+    let p = m.pane.painter()
+    let all = m.pane.bounds()
+    if desk.composited {
+        // Clear, so that the corners show what is behind.
+        Cairo.operator(p.cr, 0)
+        Cairo.paint(p.cr)
+        Cairo.operator(p.cr, 2)
+    } else { p.fill(all, CARD) }
+    p.box(all, MENU_RADIUS.to_f64(), .Some(CARD), .Some(CARD_EDGE))
+    for i in 0..m.items.len() {
+        let item = m.items[i]
+        let r = Rect { x: BORDER_ROOM, y: item.y, w: all.w - BORDER_ROOM * 2, h: ENTRY }
+        if i > 0 && item.act == .Cut || i > 0 && item.act == .All { p.fill(Rect { y: r.y - RULE_ROOM / 2 - 1, h: 1, ..r }, RULE) }
+        if m.over == .Some(i) && item.enabled { p.box(r, 6.0, .Some(rgb(0x2b333f)), .None) }
+        p.text(fonts.line(.Body, item.act.name()), r.x + ENTRY_SIDE, Face.Body.baseline(r.y, r.h), if item.enabled { INK } else { DIM })
+        let hint = fonts.line(.Hint, item.act.hint())
+        p.text(hint, r.right() - ENTRY_SIDE - hint.w, Face.Hint.baseline(r.y, r.h), if item.enabled { FAINT } else { DIM })
+    }
+    m.pane.present(desk)
+}
+
+priv fn Menu.point_at(mut m: Menu, desk: Desk, mut fonts: Type, item: Option<u64>) needs { Host } {
+    if item == m.over { return }
+    m.over = item
+    m.paint(desk, mut fonts)
+}
+
+/// The key that the entry under the marker stands for, if it can be chosen. The menu is done then.
+priv fn Menu.choose(mut m: Menu, desk: Desk) -> Option<Key> needs { Host } {
+    let .Some(i) = m.over else { return .None }
+    if !m.items[i].enabled { return .None }
+    m.close(desk)
+    .Some(m.items[i].act.key())
+}
+
+/// A press, a release or a move of the pointer while the menu is open.
+pub fn Menu.pointer(mut m: Menu, desk: Desk, mut fonts: Type, event: Event) -> Option<Key> needs { Host } {
+    let (x, y) = (m.pane.unpx(event.x()), m.pane.unpx(event.y()))
+    let inside = m.pane.bounds().contains(x, y)
+    let far = (event.root_x() - m.start.0).abs() > 3 || (event.root_y() - m.start.1).abs() > 3
+    if far { m.ready = true }
+    if event.kind() == LEAVE_WINDOW || !inside { m.point_at(desk, mut fonts, .None) } else if far || m.ready {
+        m.point_at(desk, mut fonts, entry_at(m.items, y))
+    }
+    if (event.kind() == BUTTON_PRESS || event.kind() == BUTTON_RELEASE) && event.detail() > 3 { return .None }
+    if event.kind() == BUTTON_PRESS {
+        m.ready = true
+        if !inside { m.close(desk) }
+    } else if event.kind() == BUTTON_RELEASE && m.ready && inside { return m.choose(desk) }
+    .None
+}
+
+pub fn Menu.key(mut m: Menu, desk: Desk, mut fonts: Type, key: Key) -> Option<Key> needs { Host } {
+    match key.sym {
+        K_ESCAPE => m.close(desk)
+        K_UP => m.point_at(desk, mut fonts, neighbour_entry(m.items, m.over, true))
+        K_DOWN => m.point_at(desk, mut fonts, neighbour_entry(m.items, m.over, false))
+        K_ENTER | K_SPACE => return m.choose(desk)
+        _ => {
+            for i in 0..m.items.len() {
+                if m.items[i].enabled && key.latin != 0 && key.latin == m.items[i].act.letter().to_u64() {
+                    m.over = .Some(i)
+                    return m.choose(desk)
+                }
+            }
+        }
+    }
+    .None
+}

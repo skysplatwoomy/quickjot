@@ -1,0 +1,194 @@
+namespace ui
+
+/// GdkPixbuf, which decodes, scales and encodes pictures. It is only loaded once a picture turns up, so its
+/// functions are called through their addresses.
+pub extern service Pixbuf {
+    @indirect fn stream(f: u64, @ptr data: [u8], bytes: i64, free: u64) -> u64;
+    @indirect fn decode(f: u64, stream: u64, cancel: u64, error: u64) -> u64;
+    @indirect fn decode_at(f: u64, stream: u64, w: i32, h: i32, keep_shape: i32, cancel: u64, error: u64) -> u64;
+    @indirect fn number(f: u64, picture: u64) -> i32;
+    @indirect fn address(f: u64, picture: u64) -> u64;
+    @indirect fn scale(f: u64, picture: u64, w: i32, h: i32, filter: i32) -> u64;
+    @indirect fn encode(
+        f: u64, picture: u64, mut data: Word, mut bytes: Word, kind: std.ffi.CStr, @ptr names: [u64], @ptr values: [u64],
+        error: u64,
+    ) -> i32;
+}
+
+/// The addresses, once found.
+@derive(Copy)
+pub struct Pictures {
+    priv loaded: bool = false
+    priv stream: u64 = 0
+    priv decode: u64 = 0
+    priv decode_at: u64 = 0
+    priv scale: u64 = 0
+    priv encode: u64 = 0
+    priv width: u64 = 0
+    priv height: u64 = 0
+    priv channels: u64 = 0
+    priv stride: u64 = 0
+    priv pixels: u64 = 0
+}
+
+/// A picture ready to draw, sized in design pixels.
+@derive(Copy)
+pub struct Picture { pub surface: u64, pub w: i32, pub h: i32 }
+
+pub fn Picture.free(p: Picture) needs { Screen } { Cairo.free_surface(p.surface) }
+
+/// What Notion takes, and what the queue holds.
+pub const IMAGE_LIMIT: u64 = 1536 * 1024
+const LARGEST: i32 = 3072
+
+pub enum Attached {
+    /// The JPEG to store and a preview of it.
+    Ready { jpeg: Vec<u8>, preview: Picture }
+    Unreadable
+    TooLarge
+}
+
+priv fn Pictures.load(mut p: Pictures) -> bool needs { Screen } {
+    if p.loaded { return p.pixels != 0 }
+    p.loaded = true
+    let library = C.dlopen(c"libgdk_pixbuf-2.0.so.0", 2)
+    if library == 0 { return false }
+    p.stream = C.dlsym(library, c"g_memory_input_stream_new_from_data")
+    p.decode = C.dlsym(library, c"gdk_pixbuf_new_from_stream")
+    p.decode_at = C.dlsym(library, c"gdk_pixbuf_new_from_stream_at_scale")
+    p.scale = C.dlsym(library, c"gdk_pixbuf_scale_simple")
+    p.encode = C.dlsym(library, c"gdk_pixbuf_save_to_bufferv")
+    p.width = C.dlsym(library, c"gdk_pixbuf_get_width")
+    p.height = C.dlsym(library, c"gdk_pixbuf_get_height")
+    p.channels = C.dlsym(library, c"gdk_pixbuf_get_n_channels")
+    p.stride = C.dlsym(library, c"gdk_pixbuf_get_rowstride")
+    if p.stream != 0 { p.pixels = C.dlsym(library, c"gdk_pixbuf_get_pixels") }
+    p.pixels != 0
+}
+
+/// Makes a picture from the clipboard small enough to store, by the rules of `Popup.attach`: at most 3072 pixels
+/// a side, then less quality and less size until it fits.
+pub fn Pictures.attach(mut p: Pictures, bytes: [u8], scale: f64) -> Attached needs { Screen, Pixbuf } {
+    if bytes.is_empty() || !p.load() { return .Unreadable }
+    let stream = Pixbuf.stream(p.stream, bytes, bytes.len().to_i64(), 0)
+    let picture = Pixbuf.decode(p.decode, stream, 0, 0)
+    Pango.free(stream)
+    if picture == 0 { return .Unreadable }
+    let w = Pixbuf.number(p.width, picture)
+    let h = Pixbuf.number(p.height, picture)
+    if std.num.max(w, h) > LARGEST { picture = p.resize(picture, within(w, h, LARGEST, LARGEST)) }
+    for quality in [c"94", c"86", c"80", c"76"] {
+        if picture == 0 { break }
+        let jpeg = p.jpeg(picture, quality)
+        if !jpeg.is_empty() && jpeg.len() <= IMAGE_LIMIT {
+            let size = within(Pixbuf.number(p.width, picture), Pixbuf.number(p.height, picture), 310, 100)
+            let device = ((size.0.to_f64() * scale).round().to_i32(), (size.1.to_f64() * scale).round().to_i32())
+            let small = Pixbuf.scale(p.scale, picture, std.num.max(device.0, 1), std.num.max(device.1, 1), 2)
+            let surface = p.surface(small)
+            Pango.free(small)
+            Pango.free(picture)
+            return .Ready { jpeg: move jpeg, preview: Picture { surface, w: size.0, h: size.1 } }
+        }
+        let w = Pixbuf.number(p.width, picture).to_f64()
+        let h = Pixbuf.number(p.height, picture).to_f64()
+        picture = p.resize(picture, ((w * 0.8).round().to_i32(), (h * 0.8).round().to_i32()))
+    }
+    if picture != 0 { Pango.free(picture) }
+    .TooLarge
+}
+
+/// Decodes a stored JPEG, no wider or higher than asked. Nothing for damaged data.
+pub fn Pictures.preview(mut p: Pictures, jpeg: [u8], w: i32, h: i32, scale: f64) -> Option<Picture>
+    needs { Screen, Pixbuf } {
+    let (across, down) = jpeg_size(jpeg)
+    if across <= 0 || down <= 0 || across > LARGEST || down > LARGEST || !p.load() { return .None }
+    let size = within(across, down, std.num.min(across, w), h)
+    let device = ((size.0.to_f64() * scale).round().to_i32(), (size.1.to_f64() * scale).round().to_i32())
+    let stream = Pixbuf.stream(p.stream, jpeg, jpeg.len().to_i64(), 0)
+    let picture = Pixbuf.decode_at(p.decode_at, stream, std.num.max(device.0, 1), std.num.max(device.1, 1), 0, 0, 0)
+    Pango.free(stream)
+    if picture == 0 { return .None }
+    let surface = p.surface(picture)
+    Pango.free(picture)
+    .Some(Picture { surface, w: size.0, h: size.1 })
+}
+
+/// The largest size with the same shape that fits, as QSize.scaled works it out.
+pub fn within(w: i32, h: i32, most_w: i32, most_h: i32) -> (i32, i32) {
+    let across = most_h.to_i64() * w.to_i64() / h.to_i64()
+    if across <= most_w.to_i64() { (across.to_i32(), most_h) } else {
+        (most_w, (most_w.to_i64() * h.to_i64() / w.to_i64()).to_i32())
+    }
+}
+
+/// The size a JPEG says it has, before trusting it to a decoder.
+pub fn jpeg_size(bytes: [u8]) -> (i32, i32) {
+    if bytes.len() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8 { return (0, 0) }
+    let at: u64 = 2
+    while at + 9 < bytes.len() {
+        if bytes[at] != 0xff { return (0, 0) }
+        let marker = bytes[at + 1]
+        if marker == 0xff {
+            at += 1
+            continue
+        }
+        // The frame headers, without the tables that share their range.
+        if marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc {
+            return (std.bytes.load_u16_be(bytes, at + 7).to_i32(), std.bytes.load_u16_be(bytes, at + 5).to_i32())
+        }
+        at += 2 + std.bytes.load_u16_be(bytes, at + 2).to_u64()
+    }
+    (0, 0)
+}
+
+/// Replaces a picture with a resized one.
+priv fn Pictures.resize(p: Pictures, picture: u64, to: (i32, i32)) -> u64 needs { Screen, Pixbuf } {
+    let next = Pixbuf.scale(p.scale, picture, std.num.max(to.0, 1), std.num.max(to.1, 1), 2)
+    Pango.free(picture)
+    next
+}
+
+priv fn Pictures.jpeg(p: Pictures, picture: u64, quality: std.ffi.CStr) -> Vec<u8> needs { Screen, Pixbuf } {
+    let data = Word {}
+    let bytes = Word {}
+    let done = Pixbuf.encode(
+        p.encode, picture, mut data, mut bytes, c"jpeg", [c"quality".as_ptr(), 0], [quality.as_ptr(), 0], 0,
+    )
+    if done == 0 { return [] }
+    let jpeg = c_bytes(data.value, bytes.value)
+    Pango.free_ranges(data.value)
+    jpeg
+}
+
+/// Copies a decoded picture into a Cairo surface.
+priv fn Pictures.surface(p: Pictures, picture: u64) -> u64 needs { Screen, Pixbuf } {
+    let w = Pixbuf.number(p.width, picture).to_u64()
+    let h = Pixbuf.number(p.height, picture).to_u64()
+    let step = Pixbuf.number(p.channels, picture).to_u64()
+    let stride = Pixbuf.number(p.stride, picture).to_u64()
+    let from = Pixbuf.address(p.pixels, picture)
+    let surface = Cairo.image(1, w.to_i32(), h.to_i32())
+    let into = Cairo.data(surface)
+    let pitch = Cairo.stride(surface).to_u64()
+    for y in 0..h {
+        let line = c_bytes(from + y * stride, w * step)
+        let row = [
+            line[x * step].to_u32() << 16 | line[x * step + 1].to_u32() << 8 | line[x * step + 2].to_u32() for x in 0..w
+        ]
+        C.copy_pixels(into + y * pitch, row, std.ffi.CSize.from_u64(w * 4))
+    }
+    Cairo.wrote(surface)
+    surface
+}
+
+pub fn Painter.picture(p: Painter, picture: Picture, x: i32, y: i32) needs { Screen } {
+    Cairo.save(p.cr)
+    Cairo.translate(p.cr, x.to_f64(), y.to_f64())
+    Cairo.scale(
+        p.cr, picture.w.to_f64() / Cairo.image_width(picture.surface).to_f64(),
+        picture.h.to_f64() / Cairo.image_height(picture.surface).to_f64(),
+    )
+    Cairo.source(p.cr, picture.surface, 0.0, 0.0)
+    Cairo.paint(p.cr)
+    Cairo.restore(p.cr)
+}
