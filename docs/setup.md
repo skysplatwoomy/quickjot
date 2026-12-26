@@ -54,7 +54,7 @@ Open **Inbox** below the editor. Quickjot requests the newest 30 unchecked ideas
 The installer targets Mint XFCE and Cinnamon on X11. Run it as your normal user, from the folder containing the download.
 
 ```sh
-sh Quickjot-1.3.0-Linux-Mint.run
+sh Quickjot-1.3.1-Linux-Mint.run
 ```
 
 The window is a native program. Mint’s Python 3 and Secret Service run beside it to sync with Notion. PyQt5 and SVG support are for the Python window, which Quickjot uses without an X11 display or when a screen reader is on. If the installer reports a missing dependency, install the packages through Software Manager or run this command, then run the installer again.
@@ -136,14 +136,14 @@ If a local save fails, copy the text somewhere safe before closing the editor, f
 Download **SHA256SUMS** from the same [release](https://github.com/skysplatwoomy/quickjot/releases/latest) as your installer. Compare its entry with the output of the appropriate command below.
 
 ```sh
-sha256sum Quickjot-1.3.0-Linux-Mint.run
+sha256sum Quickjot-1.3.1-Linux-Mint.run
 ```
 
 ```powershell
-Get-FileHash .\Quickjot-1.3.0-Windows-x64.exe -Algorithm SHA256
+Get-FileHash .\Quickjot-1.3.1-Windows-x64.exe -Algorithm SHA256
 ```
 
-For Android, use `apksigner verify --print-certs Quickjot-1.3.0-Android.apk`. The Quickjot release signing certificate has this SHA-256 fingerprint.
+For Android, use `apksigner verify --print-certs Quickjot-1.3.1-Android.apk`. The Quickjot release signing certificate has this SHA-256 fingerprint.
 
 ```text
 a7d83b3b7657eded15455d0c756a0ecb057ca3e0ecccafeb369018c40a9dfd03

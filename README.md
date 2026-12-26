@@ -21,11 +21,11 @@ On desktop, copy a screenshot to the clipboard and press **Ctrl+V** in the edito
 
 | Device | Download | Open Quickjot |
 | --- | --- | --- |
-| Linux Mint · XFCE or Cinnamon | [Mint installer](https://github.com/skysplatwoomy/quickjot/releases/download/v1.3.0/Quickjot-1.3.0-Linux-Mint.run) | <kbd>Super</kbd> + <kbd>Space</kbd> |
-| Windows 10 or 11 · x64 | [Windows setup](https://github.com/skysplatwoomy/quickjot/releases/download/v1.3.0/Quickjot-1.3.0-Windows-x64.exe) | <kbd>Win</kbd> + <kbd>Space</kbd> |
-| Android 8 or newer | [Signed APK](https://github.com/skysplatwoomy/quickjot/releases/download/v1.3.0/Quickjot-1.3.0-Android.apk) | Hold the side button or tap the app icon |
+| Linux Mint · XFCE or Cinnamon | [Mint installer](https://github.com/skysplatwoomy/quickjot/releases/download/v1.3.1/Quickjot-1.3.1-Linux-Mint.run) | <kbd>Super</kbd> + <kbd>Space</kbd> |
+| Windows 10 or 11 · x64 | [Windows setup](https://github.com/skysplatwoomy/quickjot/releases/download/v1.3.1/Quickjot-1.3.1-Windows-x64.exe) | <kbd>Win</kbd> + <kbd>Space</kbd> |
+| Android 8 or newer | [Signed APK](https://github.com/skysplatwoomy/quickjot/releases/download/v1.3.1/Quickjot-1.3.1-Android.apk) | Hold the side button or tap the app icon |
 
-On **Mint**, run `sh Quickjot-1.3.0-Linux-Mint.run` from the download folder. On **Windows**, run the installer. Both install for your account and start quietly at sign-in. [Desktop setup and shortcut conflicts](docs/setup.md#desktop-shortcuts)
+On **Mint**, run `sh Quickjot-1.3.1-Linux-Mint.run` from the download folder. On **Windows**, run the installer. Both install for your account and start quietly at sign-in. [Desktop setup and shortcut conflicts](docs/setup.md#desktop-shortcuts)
 
 **Start offline if you like.** The sliders button shows pending ideas and lets you [connect your Notion inbox](docs/setup.md#one-inbox-for-every-device). Connect each device once. For upgrades, install over your existing copy to keep the queue and settings.
 

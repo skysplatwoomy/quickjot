@@ -108,16 +108,18 @@ fn serve(mut a: App, mut listener: core.Listener, action: core.Action) -> bool n
         X.flush(d)
         if !a.running { break }
         if a.assist.on && a.unused() { return false }
+        let assist = a.assist.fds()
         let fds = [
             PollFd { fd: X.fd(d), events: 1 }, PollFd { fd: listener.fd(), events: 1 },
-            PollFd { fd: a.kit.worker.fd(), events: 1 }, PollFd { fd: a.assist.fd, events: 1 },
+            PollFd { fd: a.kit.worker.fd(), events: 1 }, PollFd { fd: assist[0], events: 1 },
+            PollFd { fd: assist[1], events: 1 },
         ]
         // The flush may have read events that poll knows nothing about.
         let wait = if X.queued(d, 0) > 0 { 0 } else { a.kit.timers.wait() }
-        let _ = C.poll(mut fds, std.ffi.CULong.from_u64(4), wait)
+        let _ = C.poll(mut fds, std.ffi.CULong.from_u64(5), wait)
         if fds[1].ready != 0 { for command in listener.accept() { a.act(command) } }
         if fds[2].ready != 0 { for event in a.kit.worker.drain() { a.heard(event) } }
-        if fds[3].ready != 0 { a.assist.hear() }
+        if fds[3].ready != 0 || fds[4].ready != 0 { a.assist.hear() }
     }
     true
 }
