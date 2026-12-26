@@ -3,131 +3,272 @@ namespace core
 /// Whether a screen reader or another assistive program is in use. The native window has no accessibility tree,
 /// so then the Qt client has to run.
 ///
-/// It is two properties of the accessibility launcher on the session bus. This speaks just enough D-Bus to read them
-/// and to hear when they may have changed: a bus library would take longer to load than the window takes to open.
+/// The accessibility launcher on the session bus has two properties for this. `ScreenReaderEnabled` is the desktop's
+/// own switch. `IsEnabled` is the only one Orca sets, but it stays on after Orca has gone and some desktops leave it
+/// on for good. So when it is on, the registry on the accessibility bus has to say that a program is listening.
+///
+/// This speaks just enough D-Bus to ask that and to hear when it may have changed: a bus library would take longer to
+/// load than the window takes to open.
 pub struct Assist {
-    /// Poll it for reading, then call `hear`. -1 without a bus.
-    pub fd: i32
-    pub on: bool
-    /// Answers still to come.
-    priv waiting: u64
-    priv serial: u32
-    priv incoming: std.bytes.Bytes
-    /// The bus has let us in, and only messages follow.
-    priv inside: bool
+    pub on: bool = false
+    priv enabled: bool = false
+    priv session: Bus
+    priv registry: Bus
 }
 
+/// A connection to a message bus. Without one, `fd` is -1.
+struct Bus {
+    fd: i32 = -1
+    serial: u32 = 0
+    incoming: std.bytes.Bytes
+    /// The bus has let us in, and only messages follow.
+    inside: bool = false
+    /// Answers still to come.
+    asked: Vec<Question>
+}
+
+struct Question { serial: u32, about: About }
+
+@derive(Copy, Eq)
+enum About { Enabled, Reader, Address, Listeners }
+
+struct Message { kind: u8, answers: u32, body: Vec<u8> }
+
+const ANSWER: u8 = 2
+const REFUSAL: u8 = 3
+const SIGNAL: u8 = 4
 const SO_RCVTIMEO: i32 = 20
-const PROPERTIES: [str; 2] = ["IsEnabled", "ScreenReaderEnabled"]
+const DAEMON: str = "org.freedesktop.DBus"
+const LAUNCHER: str = "org.a11y.Bus"
+const REGISTRY: str = "org.a11y.atspi.Registry"
 /// The launcher says something changed, or it has just started.
 const CHANGES: [str; 2] = [
     "type='signal',path='/org/a11y/bus',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'",
     "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.a11y.Bus'",
 ]
+/// A program has begun to listen.
+const ARRIVALS: [str; 1] = ["type='signal',interface='org.a11y.atspi.Registry',member='EventListenerRegistered'"]
 
 /// Asks the session bus. The answer takes about as long as opening the display, so ask first and `wait` after.
 pub fn Assist.ask() -> Assist needs { Posix } {
-    let a = Assist { fd: -1, on: false, waiting: 0, serial: 0, incoming: std.bytes.Bytes.new(), inside: false }
-    a.fd = reach(bus_address())
-    if a.fd < 0 { return a }
-    let _ = Posix.setsockopt(a.fd, SOL_SOCKET, SO_SNDTIMEO, Timeout { seconds: 0, micros: 100_000 }, 16)
-    // The bus takes the login and the first messages in one go.
-    let out = std.bytes.Bytes.new()
-    out.push_byte(0)
-    out.push_str("AUTH EXTERNAL ")
-    let id = std.text.show(Posix.getuid())
-    for i in 0..id.len() { out.push_str("3${id[i..i + 1]}") }
-    out.push_str("\r\nBEGIN\r\n")
-    let bus = "org.freedesktop.DBus"
-    a.call(mut out, bus, "/org/freedesktop/DBus", bus, "Hello", [])
-    for change in CHANGES { a.call(mut out, bus, "/org/freedesktop/DBus", bus, "AddMatch", [change.clone()]) }
-    a.read_status(move out)
+    let a = Assist { session: Bus.new(), registry: Bus.new() }
+    let out = a.session.open(bus_address(), CHANGES)
+    a.ask_status(move out)
     a
 }
 
 /// Waits for the answer, at most a tenth of a second for each piece of it.
 pub fn Assist.wait(mut a: Assist) -> bool needs { Posix } {
-    if a.fd >= 0 {
-        let _ = Posix.setsockopt(a.fd, SOL_SOCKET, SO_RCVTIMEO, Timeout { seconds: 0, micros: 100_000 }, 16)
+    while !a.on && (a.session.busy() && a.session.receive(0) || a.registry.busy() && a.registry.receive(0)) {
+        a.digest()
     }
-    while a.fd >= 0 && a.waiting > 0 && a.receive(0) {}
     a.on
 }
 
+/// Poll these for reading, then call `hear`. They change, and are -1 without a bus.
+pub fn Assist.fds(a: Assist) -> [i32; 2] { [a.session.fd, a.registry.fd] }
+
 /// Takes in what has arrived. Never blocks.
-pub fn Assist.hear(mut a: Assist) needs { Posix } { while a.fd >= 0 && a.receive(MSG_DONTWAIT) {} }
+pub fn Assist.hear(mut a: Assist) needs { Posix } {
+    while a.session.receive(MSG_DONTWAIT) { a.digest() }
+    while a.registry.receive(MSG_DONTWAIT) { a.digest() }
+}
 
 pub fn Assist.close(mut a: Assist) needs { Posix } {
-    if a.fd >= 0 { let _ = Posix.close(a.fd) }
-    a.fd = -1
+    a.session.close()
+    a.registry.close()
 }
 
-/// Sends `out` and a request for each property.
-fn Assist.read_status(mut a: Assist, move out: std.bytes.Bytes) needs { Posix } {
-    for name in PROPERTIES {
+/// Sends `out` and a request for both properties. Their answers come in this order.
+fn Assist.ask_status(mut a: Assist, move out: std.bytes.Bytes) needs { Posix } {
+    for (name, about) in [("IsEnabled", About.Enabled), ("ScreenReaderEnabled", .Reader)] {
         let args: Vec<str> = ["org.a11y.Status", name.clone()]
-        a.call(mut out, "org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Get", args)
+        a.session.ask(mut out, about, LAUNCHER, "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Get", args)
     }
-    a.waiting = PROPERTIES.len()
-    if Posix.send(a.fd, out.view_of(), MSG_NOSIGNAL) != out.len().to_i64() { a.close() }
+    a.session.send(out)
 }
 
-fn Assist.receive(mut a: Assist, flags: i32) -> bool needs { Posix } {
-    let piece: [u8; 4096] = [0; 4096]
-    let size = Posix.receive(a.fd, mut piece, flags)
-    if size <= 0 {
-        // The bus is gone for good. Anything else is just nothing to read yet.
-        if size == 0 { a.close() }
-        return false
-    }
-    a.incoming.push_bytes(piece[..size.to_u64()])
-    a.digest()
-    true
+fn Assist.ask_listeners(mut a: Assist, move out: std.bytes.Bytes) needs { Posix } {
+    a.registry.ask(mut out, .Listeners, REGISTRY, "/org/a11y/atspi/registry", REGISTRY, "GetRegisteredEvents", [])
+    a.registry.send(out)
 }
 
 /// Goes through the complete messages received so far.
 fn Assist.digest(mut a: Assist) needs { Posix } {
-    let data = std.mem.replace(mut a.incoming, std.bytes.Bytes.new())
-    let bytes = data.view_of()
-    let at: u64 = 0
-    if !a.inside {
-        let .Some(end) = std.bytes.find_byte_opt(bytes, '\n') else {
-            a.incoming.push_bytes(bytes)
-            return
+    let changed = false
+    for message in a.session.messages() {
+        // A signal before the answers is older than they are.
+        if message.kind == SIGNAL { changed = changed || !a.session.busy() }
+        let .Some(about) = a.session.answered(message) else { continue }
+        match about {
+            .Enabled => {
+                a.enabled = message.says_yes()
+                if !a.enabled { a.registry.close() }
+            }
+            .Reader => if message.says_yes() { a.on = true } else if a.enabled && a.registry.fd < 0 {
+                let out = std.bytes.Bytes.new()
+                a.session.ask(mut out, .Address, LAUNCHER, "/org/a11y/bus", LAUNCHER, "GetAddress", [])
+                a.session.send(out)
+            }
+            .Address => if message.text() is .Some(address) {
+                let out = a.registry.open(address, ARRIVALS)
+                a.ask_listeners(move out)
+            }
+            .Listeners => {}
         }
-        if !std.bytes.starts_with(bytes, "OK") { return a.close() }
-        a.inside = true
+    }
+    if changed { a.ask_status(std.bytes.Bytes.new()) }
+    let arrived = false
+    for message in a.registry.messages() {
+        if message.kind == SIGNAL { arrived = arrived || !a.registry.busy() }
+        if a.registry.answered(message) is .Some(_) && message.lists_any() { a.on = true }
+    }
+    if arrived && !a.on { a.ask_listeners(std.bytes.Bytes.new()) }
+}
+
+fn Message.says_yes(m: Message) -> bool {
+    // A variant with a boolean.
+    m.kind == ANSWER && m.body.len() == 8 && m.body[0] == 1 && m.body[1] == 'b' && m.body[4] == 1
+}
+
+fn Message.text(m: Message) -> Option<str> {
+    if m.kind != ANSWER || m.body.len() < 5 { return .None }
+    let size = std.bytes.load_u32_le(m.body, 0).to_u64()
+    if m.body.len() != size + 5 { return .None }
+    let text = std.text.from_utf8_slice(m.body[4..4 + size]) catch { std.Malformed { .. } => return .None }
+    .Some(text)
+}
+
+/// An array begins with its size in bytes.
+fn Message.lists_any(m: Message) -> bool {
+    m.kind == ANSWER && m.body.len() > 4 && std.bytes.load_u32_le(m.body, 0) > 0
+}
+
+fn Bus.new() -> Bus { Bus { incoming: std.bytes.Bytes.new(), asked: [] } }
+
+/// Connects, and returns the first messages for `send`. The bus takes them in one go with the login.
+fn Bus.open(mut b: Bus, addresses: str, matches: [str]) -> std.bytes.Bytes needs { Posix } {
+    b.close()
+    b.fd = reach(addresses)
+    let out = std.bytes.Bytes.new()
+    if b.fd < 0 { return out }
+    for option in [SO_SNDTIMEO, SO_RCVTIMEO] {
+        let _ = Posix.setsockopt(b.fd, SOL_SOCKET, option, Timeout { seconds: 0, micros: 100_000 }, 16)
+    }
+    out.push_byte(0)
+    out.push_str("AUTH EXTERNAL ")
+    let id = std.text.show(Posix.getuid())
+    for i in 0..id.len() { out.push_str("3${id[i..i + 1]}") }
+    out.push_str("\r\nBEGIN\r\n")
+    b.call(mut out, DAEMON, "/org/freedesktop/DBus", DAEMON, "Hello", [])
+    for rule in matches { b.call(mut out, DAEMON, "/org/freedesktop/DBus", DAEMON, "AddMatch", [rule.clone()]) }
+    out
+}
+
+fn Bus.close(mut b: Bus) needs { Posix } {
+    if b.fd >= 0 { let _ = Posix.close(b.fd) }
+    b = Bus.new()
+}
+
+fn Bus.busy(b: Bus) -> bool { !b.asked.is_empty() }
+
+fn Bus.send(mut b: Bus, out: std.bytes.Bytes) needs { Posix } {
+    if b.fd >= 0 && Posix.send(b.fd, out.view_of(), MSG_NOSIGNAL) != out.len().to_i64() { b.close() }
+}
+
+fn Bus.receive(mut b: Bus, flags: i32) -> bool needs { Posix } {
+    if b.fd < 0 { return false }
+    let piece: [u8; 4096] = [0; 4096]
+    let size = Posix.receive(b.fd, mut piece, flags)
+    if size <= 0 {
+        // The bus is gone for good. Anything else is just nothing to read yet.
+        if size == 0 { b.close() }
+        return false
+    }
+    b.incoming.push_bytes(piece[..size.to_u64()])
+    true
+}
+
+/// Takes out the complete messages received so far.
+fn Bus.messages(mut b: Bus) -> Vec<Message> needs { Posix } {
+    let data = std.mem.replace(mut b.incoming, std.bytes.Bytes.new())
+    let bytes = data.view_of()
+    let found: Vec<Message> = []
+    let at: u64 = 0
+    if !b.inside {
+        let .Some(end) = std.bytes.find_byte_opt(bytes, '\n') else {
+            b.incoming.push_bytes(bytes)
+            return found
+        }
+        if !std.bytes.starts_with(bytes, "OK") {
+            b.close()
+            return found
+        }
+        b.inside = true
         at = end + 1
     }
-    let changed = false
     while bytes.len() - at >= 16 {
         let body = std.bytes.load_u32_le(bytes, at + 4).to_u64()
-        let start = at + 16 + rounded_up(std.bytes.load_u32_le(bytes, at + 12).to_u64(), 8)
+        let fields = std.bytes.load_u32_le(bytes, at + 12).to_u64()
         // Nothing the bus says is anywhere near this long.
-        if body > 1 << 20 || start - at > 1 << 20 { return a.close() }
-        if bytes.len() < start + body { break }
-        match bytes[at + 1] {
-            // An answer to Get is a variant with a boolean. The others are not wanted.
-            2 => if body == 8 && bytes[start] == 1 && bytes[start + 1] == 'b' {
-                if bytes[start + 4] == 1 { a.on = true }
-                a.waiting = a.waiting.saturating_sub(1)
-            }
-            // The launcher is not running, so nothing uses it.
-            3 => a.waiting = a.waiting.saturating_sub(1)
-            4 => changed = changed || a.waiting == 0
-            _ => {}
+        if body > 1 << 20 || fields > 1 << 20 {
+            b.close()
+            return found
         }
+        let start = at + 16 + rounded_up(fields, 8)
+        if bytes.len() < start + body { break }
+        found.push(Message {
+            kind: bytes[at + 1], answers: answered_serial(bytes[at + 16..at + 16 + fields]),
+            body: std.slice.to_vec(bytes[start..start + body]),
+        })
         at = start + body
     }
-    a.incoming.push_bytes(bytes[at..])
-    if changed { a.read_status(std.bytes.Bytes.new()) }
+    b.incoming.push_bytes(bytes[at..])
+    found
+}
+
+/// The call a message answers, from its header fields, or 0.
+fn answered_serial(fields: [u8]) -> u32 {
+    let at: u64 = 0
+    while at + 8 <= fields.len() {
+        // A code, a signature of one letter and the value.
+        let long = std.bytes.load_u32_le(fields, at + 4)
+        if fields[at] == 5 { return long }
+        let size = match fields[at + 2] {
+            'g' => fields[at + 4].to_u64() + 6
+            'u' => 8
+            _ => long.to_u64() + 9
+        }
+        at = rounded_up(at + size, 8)
+    }
+    0
+}
+
+/// What was asked, if this is the answer. An answer can also be a refusal.
+fn Bus.answered(mut b: Bus, message: Message) -> Option<About> {
+    if message.kind != ANSWER && message.kind != REFUSAL { return .None }
+    for i in 0..b.asked.len() {
+        if b.asked[i].serial == message.answers {
+            return try { .Some(b.asked.remove(i)?.about) } catch { std.NotFound { .. } => .None }
+        }
+    }
+    .None
+}
+
+fn Bus.ask(
+    mut b: Bus, mut out: std.bytes.Bytes, about: About, to: str, path: str, interface: str, member: str,
+    args: Vec<str>,
+) {
+    if b.fd < 0 { return }
+    b.call(mut out, to, path, interface, member, args)
+    b.asked.push(Question { serial: b.serial, about: about })
 }
 
 fn rounded_up(size: u64, to: u64) -> u64 { (size + to - 1) / to * to }
 
 /// Adds a method call that starts no service. `args` are strings.
-fn Assist.call(
-    mut a: Assist, mut out: std.bytes.Bytes, to: str, path: str, interface: str, member: str, args: Vec<str>,
+fn Bus.call(
+    mut b: Bus, mut out: std.bytes.Bytes, to: str, path: str, interface: str, member: str, args: Vec<str>,
 ) {
     let fields = std.bytes.Bytes.new()
     for (code, kind, text) in [
@@ -148,12 +289,12 @@ fn Assist.call(
         for _ in args { fields.push_byte('s') }
         fields.push_byte(0)
     }
-    a.serial += 1
+    b.serial += 1
     // Every message is aligned by itself. Little-endian, a call, no auto-start, version 1.
     let head = std.bytes.Bytes.new()
     head.push_bytes(['l', 1, 2, 1])
     head.push_u32_le(body.len().to_u32())
-    head.push_u32_le(a.serial)
+    head.push_u32_le(b.serial)
     head.push_u32_le(fields.len().to_u32())
     head.push_bytes(fields.view_of())
     align(mut head, 8)
