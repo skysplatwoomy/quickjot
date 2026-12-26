@@ -9,7 +9,8 @@ Quickjot has two clients and no server of its own. Both write to a device-local 
 | Path | Contents |
 | --- | --- |
 | [desktop/quickjot](../desktop/quickjot) | Shared Python and Qt UI, single-instance IPC, SQLite queue, Notion client, credential storage and worker |
-| [linux](../linux) | Mint installer, fast launcher, desktop shortcuts and XFCE menu handling |
+| [native](../native) | Linux client in [Blood](https://github.com/anomalyco/blood): launcher, [windows](../native/ui/README.md), queue access and the [interface between them](../native/core/README.md) |
+| [linux](../linux) | Mint installer, Python launcher, desktop shortcuts and XFCE menu handling |
 | [windows](../windows) | Locked downloads, runtime assembly and per-user NSIS installer |
 | [android/app](../android/app) | Native Java UI, assistant service, single-frame capture, SQLite queue, Keystore and JobScheduler |
 | [tests](../tests) | Desktop UI, queue and HTTP integration tests |
@@ -17,7 +18,7 @@ Quickjot has two clients and no server of its own. Both write to a device-local 
 
 ### Capture and delivery
 
-Enter commits the trimmed text, UUID and time with UTC offset before dismissing. Android uses a single executor for immediate work and persisted jobs. The desktop worker runs independently of the Qt event loop. Both process the oldest pending entry first. No network request runs inside a local save transaction.
+Enter commits the trimmed text, UUID and time with UTC offset before dismissing. Android uses a single executor for immediate work and persisted jobs. The desktop worker runs independently of the UI event loop. Both process the oldest pending entry first. No network request runs inside a local save transaction.
 
 The first delivery records its attempt before sending a create request. Following a lost reply, the worker queries the configured data source by **Capture ID**. A matching row completes delivery. An error or malformed lookup leaves the entry pending. Two spaced, empty reads allow another create unless Notion explicitly reported that the write committed. Delays use exponential backoff with jitter, capped at five minutes, with a separate persisted server retry deadline. Invalid credentials pause delivery until the user intervenes.
 
@@ -42,7 +43,7 @@ PYTHONPATH=desktop /usr/bin/python3 -m quickjot
 
 The second command starts Quickjot **using the current account’s normal queue and settings**. It activates the existing instance if one is running. Use a separate desktop account or a disposable session to test installation and global shortcuts. The test suite uses Qt’s offscreen backend and does not require a logged-in desktop.
 
-On Mint, install from the checkout or make a self-contained installer payload.
+On Mint, install from the checkout or make a self-contained installer payload. The payload needs the [toolchain for the native client](#native-linux-client). A checkout without `native/build` installs the Python client alone.
 
 ```sh
 /usr/bin/python3 linux/install.py
@@ -50,6 +51,23 @@ On Mint, install from the checkout or make a self-contained installer payload.
 ```
 
 The resulting `.run` verifies the compressed payload before extraction. It uses Mint’s runtime packages. The installer accepts `--no-start` for packaging tests and `--uninstall` for removal.
+
+### Native Linux client
+
+On Linux the window, the shortcut and the queue belong to two programs written in Blood. `quickjot-launch` is a small static binary that passes the command to the running client over `$XDG_RUNTIME_DIR/quickjot.sock` and exits. Without an answer it starts `quickjot-resident`, which draws with Xlib, Cairo and Pango and writes the same SQLite queue as the Python client.
+
+Only Python talks to Notion and the keyring. After its first paint the resident starts [worker.py](../desktop/quickjot/worker.py), which runs the shared sync code and exchanges length-prefixed frames with it over a socket. The token travels over that socket alone. The worker exits when the resident does, and the resident restarts it with a growing delay if it dies. Because the resident keeps the database open, the worker truncates the write-ahead log after each step so that delivered text does not stay on disk.
+
+The Python client remains installed. The installer links it instead when `quickjot-resident --check` fails, because of the processor, a missing library or no X11 display. The native client also hands over to it at run time without an X11 display, or when a screen reader is in use, since the native window has no accessibility tree. It asks the accessibility launcher on the session bus as it starts. If a screen reader is turned on later, it hands over once no window is open and no draft is left. Both use the same socket and lock, so there is never more than one resident.
+
+Building needs Blood 0.0.19, Clang 16 or newer (set `BLOOD_CC` if it is not `clang`), binutils and `libc6-dev`. Development packages for SQLite, Cairo, Pango and X11 are not needed: [native/stubs](../native/stubs) names their run-time libraries. The build targets any x86-64 processor.
+
+```sh
+./scripts/build-native.sh
+(cd native && blood test && blood check)
+```
+
+The tests compare the native code with the Python modules, so they need the desktop dependencies above.
 
 ### Windows x64 installer
 

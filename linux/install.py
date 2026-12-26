@@ -21,6 +21,7 @@ COMMAND = shlex.quote(str(BIN))
 SHORTCUTS = {"<Super>space": "Super + Space", "<Primary><Alt>space": "Ctrl + Alt + Space"}
 CHANNEL = "xfce4-keyboard-shortcuts"
 CINNAMON = "org.cinnamon.desktop.keybindings"
+NATIVE = ("quickjot-launch", "quickjot-resident")
 
 
 def xfce(remove):
@@ -124,8 +125,29 @@ Keywords=Note;Idea;Notion;Capture;Quickjot;
 {extra}""")
 
 
+def ours():
+    return BIN.is_symlink() and BIN.resolve() in (APP / "launch", APP / NATIVE[0])
+
+
+def native(source):
+    """Installs the native client if there is one that runs here. The Python client stays for when it cannot."""
+    try:
+        for name in NATIVE:
+            # A program that is running can be replaced but not written to.
+            shutil.copy2(source / "native/build" / name, APP / (name + ".new"))
+            (APP / (name + ".new")).chmod(0o755)
+            os.replace(APP / (name + ".new"), APP / name)
+        if not subprocess.run([APP / NATIVE[1], "--check"], capture_output=True, timeout=10).returncode:
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for name in NATIVE:
+        (APP / name).unlink(missing_ok=True)
+    return False
+
+
 def stop():
-    if BIN.is_symlink() and BIN.resolve() == APP / "launch" and BIN.exists():
+    if ours() and BIN.exists():
         subprocess.run([BIN, "--quit"], check=False)
         if os.environ.get("XDG_RUNTIME_DIR"):
             path = Path(os.environ["XDG_RUNTIME_DIR"]) / "quickjot.sock"
@@ -146,7 +168,7 @@ def main():
         for name, action in (("xfce", xfce), ("cinnamon", cinnamon)):
             if (APP / (name + ".shortcut")).exists():
                 action(True)
-        if BIN.is_symlink() and BIN.resolve() == APP / "launch":
+        if ours():
             BIN.unlink()
         for file in (DESKTOP, STARTUP, ICON):
             file.unlink(missing_ok=True)
@@ -165,7 +187,7 @@ def main():
             raise ImportError()
     except (ImportError, ValueError):
         raise SystemExit("Install python3-pyqt5, libqt5svg5, python3-gi and gir1.2-secret-1, then run again.")
-    if (BIN.exists() or BIN.is_symlink()) and BIN.resolve() != APP / "launch":
+    if (BIN.exists() or BIN.is_symlink()) and not ours():
         raise SystemExit(f"Already in use: {BIN}")
     stop()
     (DATA / "quickjot").mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -177,8 +199,10 @@ def main():
         (APP / filename).chmod(0o755)
     shutil.copy2(source / "linux/install.py", APP / "uninstall.py")
     BIN.parent.mkdir(parents=True, exist_ok=True)
-    if not BIN.is_symlink():
-        BIN.symlink_to(APP / "launch")
+    target = APP / (NATIVE[0] if native(source) else "launch")
+    if not BIN.is_symlink() or BIN.resolve() != target:
+        BIN.unlink(missing_ok=True)
+        BIN.symlink_to(target)
     ICON.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source / "assets/icon.svg", ICON)
     entry(DESKTOP, "Quickjot", "", f"""Actions=Settings;

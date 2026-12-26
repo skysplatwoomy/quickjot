@@ -15,7 +15,7 @@ Quickjot uses the following projects. The links identify their upstream sources 
 | NSIS | Windows installer | [Project and license](https://nsis.sourceforge.io/License) |
 | Pillow | Build-time icon conversion | [Project](https://python-pillow.org/) |
 
-The Windows application folder includes the Python, Qt, PyQt and SIP license files, upstream archive URLs and Quickjot’s desktop source. The Windows runtimes include supporting libraries from the upstream distributions. Linux packages use the system’s Python, Qt, PyQt, PyGObject, libsecret and X11 libraries.
+The Windows application folder includes the Python, Qt, PyQt and SIP license files, upstream archive URLs and Quickjot’s desktop source. The Windows runtimes include supporting libraries from the upstream distributions. Linux packages use the system’s Python, Qt, PyQt, PyGObject, libsecret, SQLite, Cairo, Pango and X11 libraries. The native Linux programs contain parts of the [Blood](https://github.com/anomalyco/blood) runtime and standard library, under the MIT license, with character tables under the [Unicode License](https://www.unicode.org/license.txt). The launcher also contains parts of the [GNU C Library](https://www.gnu.org/software/libc/) under the [LGPL 2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html). To use it with another version of the library, [build it again](development.md#native-linux-client).
 
 ## Android
 

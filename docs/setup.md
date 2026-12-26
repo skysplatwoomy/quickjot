@@ -57,13 +57,13 @@ The installer targets Mint XFCE and Cinnamon on X11. Run it as your normal user,
 sh Quickjot-1.1.1-Linux-Mint.run
 ```
 
-It uses Mint’s Python 3, PyQt5, SVG support and Secret Service. If the installer reports a missing dependency, install the packages through Software Manager or run this command, then run the installer again.
+The window is a native program. Mint’s Python 3 and Secret Service run beside it to sync with Notion. PyQt5 and SVG support are for the Python window, which Quickjot uses without an X11 display or when a screen reader is on. If the installer reports a missing dependency, install the packages through Software Manager or run this command, then run the installer again.
 
 ```sh
 pkexec apt-get install python3-pyqt5 libqt5svg5 python3-gi gir1.2-secret-1
 ```
 
-The installer adds **Quickjot** to the applications menu and launches a small resident process at login. Run the installer from each desktop session you use to register its shortcut. Existing bindings take priority. If Super+Space is occupied, Quickjot tries Ctrl+Alt+Space. If both are occupied, bind a shortcut to the absolute path of `~/.local/bin/quickjot` in your desktop’s keyboard settings.
+The installer adds **Quickjot** to the applications menu and starts in the background at login. Run the installer from each desktop session you use to register its shortcut. Existing bindings take priority. If Super+Space is occupied, Quickjot tries Ctrl+Alt+Space. If both are occupied, bind a shortcut to the absolute path of `~/.local/bin/quickjot` in your desktop’s keyboard settings.
 
 XFCE’s stock Super key can open Whisker Menu on key-down. When that exact binding is present and Quickjot uses Super+Space, the installer changes it to a small helper that opens Whisker on a solo Super release. It checks held keys only while Super is down. It stores no keystrokes. Uninstall restores the original binding only if it is still managed by Quickjot.
 
