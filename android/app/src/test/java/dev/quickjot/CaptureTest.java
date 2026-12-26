@@ -61,6 +61,21 @@ public class CaptureTest {
         }
     }
 
+    @Test public void aDraftLeavingTheAssistantReachesTheActivityOnceAndJoinsItsOwn() {
+        CaptureActivity.receive("Pack the tent");
+        var first = Robolectric.buildActivity(CaptureActivity.class).setup();
+        EditText field = first.get().findViewById(R.id.idea);
+        assertEquals("Pack the tent", field.getText().toString());
+        CaptureActivity.receive("and the stove");
+        first.newIntent(new Intent());
+        first.newIntent(new Intent());
+        assertEquals("Pack the tent and the stove", field.getText().toString());
+        first.get().finish();
+        Activity second = Robolectric.buildActivity(CaptureActivity.class).setup().get();
+        assertEquals("", ((EditText) second.findViewById(R.id.idea)).getText().toString());
+        second.finish();
+    }
+
     @Test public void enterPersistsOnceThenDismisses() {
         CaptureActivity capture = Robolectric.buildActivity(CaptureActivity.class).setup().get();
         EditText field = capture.findViewById(R.id.idea);
