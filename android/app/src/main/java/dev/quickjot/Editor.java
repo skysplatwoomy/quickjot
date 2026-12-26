@@ -1,13 +1,19 @@
 package dev.quickjot;
 
 import android.annotation.SuppressLint;
+import android.annotation.TargetApi;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.database.SQLException;
+import android.os.Build;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsAnimationControlListener;
+import android.view.WindowInsetsAnimationController;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -122,16 +128,20 @@ final class Editor extends FrameLayout implements Kit {
         super.onMeasure(width, height);
     }
 
-    /** The queue, preferences and job scheduler are slower than the first frame, so none of them hold it up. */
     void shown() {
-        showKeyboard = true;
+        showKeyboard = !hasWindowFocus(); // The assistant's window can have it already, and the keyboard with it.
+        refresh(true);
+    }
+
+    /** The queue, preferences and job scheduler are slower than the first frame, so none of them hold it up. */
+    void refresh(boolean upload) {
         Context app = getContext().getApplicationContext();
         Screenshots.DISK.execute(() -> {
             try {
                 int count = Outbox.get(app).open();
                 boolean connected = new Vault(app).connected();
                 post(() -> status(count, connected));
-                if (count > 0) SyncJob.request(app);
+                if (upload && count > 0) SyncJob.request(app);
             } catch (SQLException e) {
                 post(() -> error("Couldn’t open local storage. Check free space."));
             }
@@ -143,6 +153,7 @@ final class Editor extends FrameLayout implements Kit {
         boolean compact = screen.screenWidthDp < 360 || screen.fontScale > 1.1f;
         String message = count == 0 ? (connected || compact ? "" : "Connect")
                 : compact ? String.valueOf(count) : getContext().getString(R.string.pending_count, count);
+        if (message.contentEquals(state.getText())) return;
         state.setText(message);
         state.setContentDescription(count == 0 ? "Connect Notion" : count + " pending ideas");
         state.setVisibility(message.isEmpty() ? View.INVISIBLE : View.VISIBLE);
@@ -158,10 +169,37 @@ final class Editor extends FrameLayout implements Kit {
         showKeyboard = false;
         field.requestFocus();
         field.post(() -> {
-            if (!host.gone() && field.hasWindowFocus())
-                getContext().getSystemService(InputMethodManager.class)
-                        .showSoftInput(field, InputMethodManager.SHOW_IMPLICIT);
+            if (host.gone() || !field.hasWindowFocus()) return;
+            if (Build.VERSION.SDK_INT >= 30 && getWindowInsetsController() != null) new Instant(getWindowInsetsController());
+            else showKeyboard();
         });
+    }
+
+    private void showKeyboard() {
+        getContext().getSystemService(InputMethodManager.class)
+                .showSoftInput(field, InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    /** Puts the keyboard in place in one step. Android would slide it up over a quarter of a second. */
+    @TargetApi(30)
+    private final class Instant implements WindowInsetsAnimationControlListener,
+            WindowInsetsController.OnControllableInsetsChangedListener {
+        Instant(WindowInsetsController insets) {
+            showKeyboard();
+            // Android hands over the keyboard some time after the focus.
+            insets.addOnControllableInsetsChangedListener(this);
+        }
+
+        @Override public void onControllableInsetsChanged(WindowInsetsController insets, int types) {
+            if ((types & WindowInsets.Type.ime()) == 0) return;
+            insets.removeOnControllableInsetsChangedListener(this);
+            if (host.gone() || !field.hasWindowFocus()) return;
+            insets.controlWindowInsetsAnimation(WindowInsets.Type.ime(), 0, null, null, this);
+        }
+
+        @Override public void onReady(WindowInsetsAnimationController controller, int types) { controller.finish(true); }
+        @Override public void onFinished(WindowInsetsAnimationController controller) {}
+        @Override public void onCancelled(WindowInsetsAnimationController controller) {}
     }
 
     String text() { return field.getText().toString(); }

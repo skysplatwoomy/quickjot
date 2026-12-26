@@ -3,6 +3,7 @@ package dev.quickjot;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Insets;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
@@ -13,6 +14,9 @@ import android.view.WindowInsets;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.util.Arrays;
+import java.util.stream.IntStream;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -42,8 +46,22 @@ interface Kit {
     }
 
     default RippleDrawable touch(int color, int radius) {
-        return new RippleDrawable(ColorStateList.valueOf(0x32ffffff),
-                rounded(color, radius, false), rounded(WHITE, radius, false));
+        return new Touch(rounded(color, radius, false), rounded(WHITE, radius, false));
+    }
+
+    /** A ripple animates its background, invisibly, whenever the window gains focus. This one ignores that. */
+    final class Touch extends RippleDrawable {
+        private int[] known;
+
+        Touch(Drawable content, Drawable mask) { super(ColorStateList.valueOf(0x32ffffff), content, mask); }
+
+        @Override protected boolean onStateChange(int[] state) {
+            int[] next = IntStream.concat(IntStream.of(android.R.attr.state_window_focused),
+                    IntStream.of(state).filter(s -> s != android.R.attr.state_window_focused)).toArray();
+            if (Arrays.equals(next, known)) return false;
+            known = next;
+            return super.onStateChange(next);
+        }
     }
 
     default LinearLayout stack(boolean horizontal) {
